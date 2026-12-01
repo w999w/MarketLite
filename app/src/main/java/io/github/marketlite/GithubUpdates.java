@@ -10,7 +10,7 @@ import java.io.InputStream;
 import java.net.URL;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Read published GitHub releases, including alpha versions. No token, background polling or automatic installation. */
+/** Read published GitHub releases, excluding pre-releases. No token, background polling or automatic installation. */
 final class GithubUpdates {
     static final String PROJECT="https://github.com/w999w/MarketLite";
     static final String RELEASES=PROJECT+"/releases";
@@ -50,7 +50,7 @@ final class GithubUpdates {
                     if(event!=XmlPullParser.START_TAG||!"link".equals(parser.getName()))continue;
                     String url=parser.getAttributeValue(null,"href");if(url==null||!url.startsWith(prefix))continue;
                     String candidate=url.substring(prefix.length());
-                    if(ReleaseVersion.valid(candidate)&&(tag==null||ReleaseVersion.compare(candidate,tag)>0))tag=candidate;
+                    if(ReleaseVersion.stable(candidate)&&(tag==null||ReleaseVersion.compare(candidate,tag)>0))tag=candidate;
                 }
             }
             // The feed does not enumerate binary assets. Open the verified official release page,
@@ -62,7 +62,7 @@ final class GithubUpdates {
         Release best=null;
         for(int i=0;i<releases.length();i++){
             JSONObject item=releases.getJSONObject(i);String tag=item.optString("tag_name");
-            if(item.optBoolean("draft")||!ReleaseVersion.valid(tag))continue;
+            if(item.optBoolean("draft")||item.optBoolean("prerelease")||!ReleaseVersion.stable(tag))continue;
             JSONArray assets=item.optJSONArray("assets");if(assets==null)continue;
             String expected="MarketLite-"+(tag.startsWith("v")?tag.substring(1):tag)+".apk";
             String apk=RELEASES+"/download/"+tag+"/"+expected;

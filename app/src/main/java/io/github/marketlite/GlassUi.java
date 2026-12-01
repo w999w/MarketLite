@@ -17,6 +17,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 
 /** Glacier surfaces. Each view owns its drawable state; only read-only artwork is shared. */
 final class GlassUi {
@@ -26,18 +27,47 @@ final class GlassUi {
             SECONDARY = 4, DOCK = 5, PILL = 6;
     private static final float[] RADII = {0, 21, 26, 15, 15, 26, 10000};
 
-    static Drawable backdrop(Context c) { return new Surface(c, SKY); }
-    static Drawable panel(Context c, boolean hero) { return new Surface(c, hero ? HERO : CARD); }
-    static Drawable dock(Context c) { return new Surface(c, DOCK); }
-    static Drawable pill(Context c) { return new Surface(c, PILL); }
+    private static final float[] FLAT_RADII = {0, 10, 12, 8, 8, 10, 10000};
+
+    static Drawable backdrop(Context c) { return surface(c, SKY); }
+    static Drawable panel(Context c, boolean hero) { return surface(c, hero ? HERO : CARD); }
+    static Drawable dock(Context c) { return surface(c, DOCK); }
+    static Drawable pill(Context c) { return surface(c, PILL); }
+
+    private static Drawable surface(Context c, int kind) {
+        if (!ModuleTheme.flat(c)) return new Surface(c, kind);
+        ThemeColors p = ModuleTheme.palette(c);
+        int fill = kind == SKY ? p.background : kind == HERO ? p.hero : kind == PILL ? p.selection : p.surface;
+        return solid(c, kind, fill, 0);
+    }
+
+    // A single opaque fill with no shader, ripple overlay or translucent texture.
+    private static Drawable solid(Context c, int kind, int fill, int edge) {
+        float density = c.getResources().getDisplayMetrics().density;
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(FLAT_RADII[kind] * density);
+        // An outline is a keyboard-focus indicator, never a permanent card border.
+        if (edge != 0) shape.setStroke(Math.max(1, Math.round(2*density)), edge);
+        return shape;
+    }
 
     static Drawable button(Context c, boolean primary) {
         int kind = primary ? PRIMARY : SECONDARY;
+        if (ModuleTheme.flat(c)) {
+            ThemeColors p = ModuleTheme.palette(c);
+            int active = primary ? p.primaryPressed : p.selection;
+            StateListDrawable states = new StateListDrawable();
+            states.addState(new int[]{android.R.attr.state_pressed}, solid(c, kind, active, 0));
+            states.addState(new int[]{android.R.attr.state_focused}, solid(c, kind, active, p.border));
+            states.addState(new int[]{}, solid(c, kind, primary ? p.accent : p.secondary, 0));
+            return states;
+        }
         Surface face = new Surface(c, kind);
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(0xffffffff);
         mask.setCornerRadius(face.corner);
-        return new RippleDrawable(ColorStateList.valueOf(primary ? 0x48d6faff : 0x292678a9), face, mask);
+        return new RippleDrawable(ColorStateList.valueOf(primary ? 0x20d6faff : 0x292678a9), face, mask);
     }
 
     /** 0: home, 1: settings, 2: about. Draw into a square even in non-square bounds. */
@@ -152,18 +182,18 @@ final class GlassUi {
             paint.setStyle(Paint.Style.FILL);
             layer(c, BASE[kind], 255);
             if (kind == SKY) {
-                for (Shader light : LIGHT) layer(c, light, 255);
+                for (Shader light : LIGHT) layer(c, light, 158);
             } else if (kind == HERO) {
-                layer(c, LIGHT[0], 145);
-                layer(c, LIGHT[1], 104);
-                tone(0xffffffff);
+                layer(c, LIGHT[0], 88);
+                layer(c, LIGHT[1], 60);
+                tone(0x8cffffff);
                 paint.setShader(AURORA);
                 c.drawPath(PRISM, paint);
                 c.translate(.12f, .12f);
-                tone(0x70ffffff);
+                tone(0x36ffffff);
                 c.drawPath(PRISM, paint);
             } else {
-                layer(c, LIGHT[3], kind == PRIMARY ? 27 : 130);
+                layer(c, LIGHT[3], kind == PRIMARY ? 16 : 68);
             }
             c.restoreToCount(interior);
             if (kind != SKY && !edge.isEmpty()) {
@@ -184,13 +214,19 @@ final class GlassUi {
     }
 
     private static final class Glyph extends Ink {
-        final int size, index;
+        final int size, index, tint;
         final boolean selected;
         final Path line = new Path();
         Glyph(Context c, int index, boolean selected) {
             size = Math.round(24 * c.getResources().getDisplayMetrics().density);
             this.index = index;
             this.selected = selected;
+            if (ModuleTheme.flat(c)) {
+                ThemeColors p = ModuleTheme.palette(c);
+                tint = selected ? p.accent : p.muted;
+            } else {
+                tint = selected ? 0xff154e87 : 0xff4c6176;
+            }
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
             if (index == 0) {
@@ -219,7 +255,7 @@ final class GlassUi {
             int origin = c.save();
             c.translate(b.exactCenterX() - side / 2, b.exactCenterY() - side / 2);
             c.scale(side / 24, side / 24);
-            tone(selected ? 0xff154e87 : 0xff4c6176);
+            tone(tint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(selected ? 2.1f : 1.7f);
             c.drawPath(line, paint);

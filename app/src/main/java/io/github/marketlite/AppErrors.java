@@ -1,7 +1,6 @@
 package io.github.marketlite;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -43,7 +42,7 @@ final class AppErrors {
     static void show(Activity activity,String operation,Throwable error,String detail){show(activity,format(activity,operation,error,detail));}
     static void show(Activity activity,String report){
         if(activity.isFinishing()||activity.isDestroyed())return;
-        new AlertDialog.Builder(activity).setTitle("错误信息").setMessage(report).setNegativeButton("关闭",null).setPositiveButton("复制错误信息",(d,w)->{
+        new ModuleDialogs.Builder(activity).setTitle("错误信息").setMessage(report).setNegativeButton("关闭",null).setPositiveButton("复制错误信息",(d,w)->{
             ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
             if(clipboard!=null){clipboard.setPrimaryClip(ClipData.newPlainText("MarketLite error",report));Toast.makeText(activity,"错误信息已复制",Toast.LENGTH_SHORT).show();}
         }).show();

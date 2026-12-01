@@ -1,8 +1,8 @@
 # <img src="docs/branding/marketlite-icon.png" width="44" height="44" alt="街角铺图标"> 商店轻享 · MarketLite
 
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![ChatGPT 辅助开发](https://img.shields.io/badge/ChatGPT-辅助开发-367968?style=flat-square)](https://chatgpt.com/) ![模块语言 Java](https://img.shields.io/badge/模块-Java-B65319?style=flat-square) ![构建脚本 PowerShell](https://img.shields.io/badge/构建脚本-PowerShell-2465AA?style=flat-square) [![正式版 1.2.0](https://img.shields.io/badge/正式版-1.2.0-287A54?style=flat-square)](https://github.com/w999w/MarketLite/releases/tag/v1.2.0)
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![ChatGPT 辅助开发](https://img.shields.io/badge/ChatGPT-辅助开发-367968?style=flat-square)](https://chatgpt.com/) ![模块语言 Java](https://img.shields.io/badge/模块-Java-B65319?style=flat-square) ![构建脚本 PowerShell](https://img.shields.io/badge/构建脚本-PowerShell-2465AA?style=flat-square) [![正式版 1.2.1](https://img.shields.io/badge/正式版-1.2.1-287A54?style=flat-square)](https://github.com/w999w/MarketLite/releases/tag/v1.2.1)
 
-为小米应用商店减少广告和推荐，保留常用入口。**[下载正式版 APK](https://github.com/w999w/MarketLite/releases/download/v1.2.0/MarketLite-1.2.0.apk)** · [源码仓库](https://github.com/w999w/MarketLite) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite)
+为小米应用商店减少广告和推荐，保留常用入口。**[下载正式版 APK](https://github.com/w999w/MarketLite/releases/download/v1.2.1/MarketLite-1.2.1.apk)** · [源码仓库](https://github.com/w999w/MarketLite) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite)
 
 ## 功能
 
@@ -10,19 +10,19 @@
 2. **整理首页与搜索**：隐藏搜索框推广词，自选首页标签、顺序和默认打开的页面。
 3. **精简底部导航**：短剧、游戏、小游戏可分别隐藏，剩余按钮和圆角底栏随数量调整。
 4. **自选「我的」入口**：保留常用快捷方式，隐藏不需要的入口与底部推荐。
-5. **查看模块状态**：在设置首页查看商店版本、规则是否匹配，以及 Vector 最近是否连接成功。
+5. **管理模块外观与状态**：首页显示适配状态和离线更新日志。默认玻璃主题，也可切换为支持自定义配色的清晰纯色主题。
 
 ## 截图
 
-**模块界面** · 首页查看适配与连接状态；配置按「去广告」「界面」「工具」分类。
+**模块界面** · 首页可切换主题，底部保留最近三条更新日志。配置分为「去广告」「界面」「工具」三个标签页，页内功能默认展开。
 
-<p><img src="docs/screenshots/home.webp" width="34%" alt="商店轻享首页"> <img src="docs/screenshots/settings.webp" width="34%" alt="去广告设置页"></p>
+<p><img src="docs/screenshots/home.webp" width="30%" alt="商店轻享首页"> <img src="docs/screenshots/settings.webp" width="30%" alt="去广告设置页"> <img src="docs/screenshots/flat.webp" width="30%" alt="清晰纯色主题：无描边白色分组卡与薄荷绿状态卡"></p>
 
 **默认优化效果** · 首页搜索框的推广词变为「搜索应用」，搜索与下载管理入口保留。上图为优化前，下图为优化后。
 
 ![默认搜索框优化前后对照](docs/screenshots/default-search.webp)
 
-**自定义效果** · 默认保留普通「游戏」入口；如果也将它隐藏，底栏只留「首页」和「我的」，外层胶囊随之收窄。
+**默认底栏效果** · 「短剧」「游戏」「小游戏」默认隐藏，仅保留「首页」和「我的」，外层胶囊自动收窄。关掉对应的隐藏开关即可恢复；升级保留你手动保存的选择。
 
 ![仅保留首页与我的时的自适应底栏](docs/screenshots/bottom-bar.webp)
 

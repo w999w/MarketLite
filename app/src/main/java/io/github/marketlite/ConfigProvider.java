@@ -21,11 +21,7 @@ public final class ConfigProvider extends ContentProvider {
             SEARCH_AD=6, SEARCH_HISTORY_ONLY=7, SHORT_DRAMA=8, MINI_GAMES=9, MINE_RECOMMEND=10,
             HOME_FIRST=14, GAMES=22, SEARCH_END=23, SECURITY_COMPACT=28;
     static final String[] HOME_LABELS = {"推荐","榜单","必备","0.01影音VIP","金米奖","看好片","分类","软件"};
-    static boolean defaultValue(String key) {
-        if(key.startsWith("home_"))return key.equals("home_essential")||key.equals("home_vip")||key.equals("home_award")||key.equals("home_video");
-        for(int index:MINE_FLAGS)if(key.equals(KEYS[index]))return false;
-        return !key.equals("games")&&!key.equals("search_end")&&!key.equals("mine_security_compact");
-    }
+    static boolean defaultValue(String key) { return SettingsDefaults.enabled(key); }
     static final String PREFS = "settings";
     static final String PERMISSIONS = "permission_status";
     static final String MARKET_SEEN = "market_seen_at";
