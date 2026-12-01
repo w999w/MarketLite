@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private int rootState=-1;
     private boolean probingRoot,checkingUpdate;
     private final SharedPreferences.OnSharedPreferenceChangeListener permissionChanges=(p,k)->{if(ConfigProvider.MARKET_SEEN.equals(k))runOnUiThread(this::refreshPermissions);};
-    private TextView quickStatus;
+    private TextView quickStatus,marketStatus;
     private PopupWindow locationPopup;
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
     @Override public void onCreate(Bundle state){super.onCreate(state);AppErrors.install(this);prefs=getSharedPreferences(ConfigProvider.PREFS,0);permissions=getSharedPreferences(ConfigProvider.PERMISSIONS,0);try{installedAt=getPackageManager().getPackageInfo(getPackageName(),0).lastUpdateTime;}catch(Exception ignored){}permissions.registerOnSharedPreferenceChangeListener(permissionChanges);show(0);String crash=AppErrors.takePending(this);if(crash!=null)AppErrors.show(this,crash);else if(!permissions.getBoolean("intro_seen",false)){permissions.edit().putBoolean("intro_seen",true).apply();permissionGuide();}}
@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
     private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(bold)v.setTypeface(null,Typeface.BOLD);return v;}
     private GradientDrawable round(int color,int radius){GradientDrawable b=new GradientDrawable();b.setColor(color);b.setCornerRadius(dp(radius));return b;}
     private boolean installed(String packageName){try{getPackageManager().getPackageInfo(packageName,0);return true;}catch(Exception e){return false;}}
-    private boolean moduleReady(){return permissions!=null&&installed(VECTOR)&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>0&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>=installedAt;}
+    private boolean moduleReady(boolean supported){return supported&&permissions!=null&&installed(VECTOR)&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>0&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>=installedAt;}
     private void openManager(String pkg){try{Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);if(intent!=null)startActivity(intent);else Toast.makeText(this,"未检测到管理器，请先安装。",Toast.LENGTH_LONG).show();}catch(Exception e){AppErrors.show(this,"打开权限管理器",e,null);}}
     private void permissionGuide(){
         new android.app.AlertDialog.Builder(this).setTitle("权限与使用准备").setMessage("必要 · Vector\n模块 → 商店轻享 → 启用 → 使用模块建议的范围，仅勾选小米应用商店。重新打开应用商店，再返回本应用验证连接。\n\n可选 · KernelSU\n超级用户 → 商店轻享 → 允许。仅终止应用商店及卸载／恢复快应用框架需要 Root。点击检查 Root 时可能出现授权提示。\n\n无需相册、通讯录、无障碍等权限。").setPositiveButton("打开 Vector",(d,w)->openManager(VECTOR)).setNeutralButton("打开 KernelSU",(d,w)->openManager(KERNELSU)).setNegativeButton("知道了",null).show();
@@ -45,10 +45,13 @@ public final class MainActivity extends Activity {
     private void setEnabledTree(View v,boolean enabled){v.setEnabled(enabled);if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)setEnabledTree(g.getChildAt(i),enabled);}}
     private void gate(View view,boolean allowed){if(view==null)return;view.setAlpha(allowed?1f:.43f);setEnabledTree(view,allowed);}
     private void refreshPermissions(){
-        if(permissions==null)return;boolean connected=moduleReady();boolean manager=installed(VECTOR),kernel=installed(KERNELSU);
-        if(vectorStatus!=null){vectorStatus.setText(!manager?"未检测到 Vector 管理器":connected?"已验证 · 商店模块最近连接成功":"尚未验证 · 启用模块及建议作用域后打开商店");vectorStatus.setTextColor(connected?ACCENT:MUTED);}
+        if(permissions==null)return;
+        android.content.pm.PackageInfo market=MarketVersion.installed(this);
+        boolean supported=MarketVersion.matchesLegacy(market),connected=moduleReady(supported),manager=installed(VECTOR),kernel=installed(KERNELSU);
+        if(marketStatus!=null)marketStatus.setText(market==null?"未检测到小米应用商店":market.versionName+" ("+MarketVersion.code(market)+") · "+(supported?"澎湃 3 适配":"待适配"));
+        if(vectorStatus!=null){vectorStatus.setText(!supported?"当前商店没有匹配的去广告规则":!manager?"未检测到 Vector 管理器":connected?"已验证 · 商店模块最近连接成功":"尚未验证 · 启用模块及建议作用域后打开商店");vectorStatus.setTextColor(connected?ACCENT:MUTED);}
         if(rootStatus!=null){rootStatus.setText(probingRoot?"正在检查 Root…":rootState==1?"已验证 · Root 权限正常":rootState==0?"未获 Root 授权或检查失败":!kernel?"未检测到 KernelSU · Root 未验证":"尚未验证 · 请检查 Root 权限");rootStatus.setTextColor(rootState==1?ACCENT:MUTED);}
-        if(moduleNotice!=null){moduleNotice.setText(!manager?"缺少 Vector：配置暂不可用。":"尚未验证商店模块连接，配置暂不可用。请到首页检查。");moduleNotice.setVisibility(connected?View.GONE:View.VISIBLE);}
+        if(moduleNotice!=null){moduleNotice.setText(!supported?"当前商店没有匹配的去广告规则。点击查看版本。":!manager?"缺少 Vector：配置暂不可用。":"尚未验证商店模块连接，配置暂不可用。请到首页检查。");moduleNotice.setVisibility(connected?View.GONE:View.VISIBLE);}
         for(LinearLayout card:moduleCards)gate(card,connected);
         if(rootNotice!=null){rootNotice.setText(rootState==0?"Root 未授权：请在首页检查。":"Root 未验证：请在首页检查。");rootNotice.setVisibility(rootState==1?View.GONE:View.VISIBLE);}
         gate(rootActions,rootState==1&&!probingRoot);
@@ -213,21 +216,21 @@ public final class MainActivity extends Activity {
     }
     private void show(int page){
         if(locationPopup!=null)locationPopup.dismiss();
-        quickStatus=null;vectorStatus=rootStatus=moduleNotice=rootNotice=null;rootActions=null;moduleCards.clear();
+        quickStatus=marketStatus=null;vectorStatus=rootStatus=moduleNotice=rootNotice=null;rootActions=null;moduleCards.clear();
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(BG);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         if(Build.VERSION.SDK_INT>=30) root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
         ScrollView scroll=new ScrollView(this);content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(22),dp(20),dp(20));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);TextView title=text(new String[]{"商店轻享","配置","关于","快应用帮助"}[page],30,INK,true);title.setPadding(dp(4),0,0,dp(15));header.addView(title,new LinearLayout.LayoutParams(0,-2,1));if(page<2){TextView more=text("⋮",30,INK,true);more.setContentDescription("更多操作");more.setGravity(Gravity.CENTER);header.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));more.setOnClickListener(v->menu(more));}content.addView(header);
         if(page==0){
-            LinearLayout c=card();c.setBackground(round(0xffe1f2ee,20));hero(c,"更清爽的商店","MarketLite · "+appVersion());
+            LinearLayout c=card();c.setBackground(round(0xffe1f2ee,20));hero(c,"应用商店适配","MarketLite · "+appVersion());
+            marketStatus=text("",16,INK,true);marketStatus.setPadding(0,dp(12),0,0);c.addView(marketStatus);
             int count=0;for(int i:new int[]{0,1,2,3,6,7,10})if(prefs.getBoolean(ConfigProvider.KEYS[i],ConfigProvider.defaultValue(ConfigProvider.KEYS[i])))count++;
             TextView summary=text("已开启 "+count+" 项广告去除设置",16,ACCENT,true);summary.setPadding(0,dp(18),0,dp(4));c.addView(summary);
             c.addView(text("配置保存后自动刷新 · 部分内容需重新进入页面",13,MUTED,false));
-            action(c,"打开应用商店",true,this::openMarket);action(c,"前往配置",false,()->show(1));
-            action(c,"检查更新",false,this::checkUpdates);
+            action(c,"去广告设置",true,()->show(1));action(c,"打开应用商店",false,this::openMarket);
             heading("权限检查");c=card();functionHeader(c,"Vector · 必需",null);vectorStatus=text("正在检查模块连接…",14,MUTED,false);c.addView(vectorStatus);action(c,"打开 Vector 授权模块",false,()->openManager(VECTOR));action(c,"验证模块连接（打开商店）",false,()->{permissions.edit().remove(ConfigProvider.MARKET_SEEN).apply();openMarket();});
-            functionHeader(c,"KernelSU · 系统工具需要",null);rootStatus=text("尚未验证 Root",14,MUTED,false);c.addView(rootStatus);action(c,"打开 KernelSU 授权 Root",false,()->openManager(KERNELSU));action(c,"检查 Root 权限",false,()->checkRoot(true));action(c,"查看权限授权说明",false,this::permissionGuide);
-            heading("设备信息");c=card();row(c,"当前设备",Build.MODEL+" · Android "+Build.VERSION.RELEASE);String ver="未安装";try{ver=getPackageManager().getPackageInfo("com.xiaomi.market",0).versionName;}catch(Exception ignored){}row(c,"应用商店版本",ver);row(c,"模块作用域","仅小米应用商店 · 请在 Vector 中确认启用");
+            heading("可选系统工具");c=card();functionHeader(c,"KernelSU · Root 权限",null);rootStatus=text("尚未验证 Root",14,MUTED,false);c.addView(rootStatus);action(c,"打开 KernelSU 授权 Root",false,()->openManager(KERNELSU));action(c,"检查 Root 权限",false,()->checkRoot(true));action(c,"查看权限授权说明",false,this::permissionGuide);
+            heading("设备信息");c=card();row(c,"当前设备",Build.MODEL+" · Android "+Build.VERSION.RELEASE);row(c,"模块作用域","仅小米应用商店 · 请在 Vector 中确认启用");
         }
         if(page==1){
             moduleNotice=text("尚未验证商店模块连接，配置暂不可用。",14,ACCENT,true);moduleNotice.setPadding(dp(12),dp(12),dp(12),dp(12));moduleNotice.setBackground(round(0xffe1f2ee,12));moduleNotice.setOnClickListener(v->show(0));content.addView(moduleNotice);
