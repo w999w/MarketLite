@@ -32,6 +32,7 @@ final class PresentationFilter {
     // MIUX4 只对原本 VISIBLE 的导航项取得可见性控制；两次扫描间可能发生视图复用。
     private final java.util.Set<View> miuxHidden=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private final java.util.Map<View,Integer> miuxRowShields=new java.util.WeakHashMap<>();
+    private final java.util.Map<View,MiuxPair> miuxPairs=new java.util.IdentityHashMap<>();
     private final java.util.Set<View> miuxWanted=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static final android.util.SparseArray<String> RESOURCE_NAMES=new android.util.SparseArray<>();
     // 仅改变两个非编辑轮播标签的绘制文本。点击时商店仍可读取自己绑定的原词。
@@ -71,6 +72,9 @@ final class PresentationFilter {
         return scannedRoot!=null&&v.isAttachedToWindow()&&(!within(v,scannedRoot)||miuxWanted.contains(v));
     }
     private void releaseMiuxTabs(View scannedRoot){
+        if(!miuxPairs.isEmpty())for(MiuxPair pair:new ArrayList<>(miuxPairs.values())){
+            if(scannedRoot==null||!pair.row.isAttachedToWindow()||(within(pair.row,scannedRoot)&&!miuxWanted.contains(pair.home)))pair.close();
+        }
         java.util.Iterator<View> it=miuxHidden.iterator();
         while(it.hasNext()){
             View v=it.next();
@@ -338,6 +342,55 @@ final class PresentationFilter {
         while(group.getChildCount()==1&&group.getChildAt(0) instanceof ViewGroup)group=(ViewGroup)group.getChildAt(0);
         return group;
     }
+    // 不占用 translationX（导航器可能正在动画）；宿主重新 layout 时以它给出的新 left 为基准。
+    private static final class PhysicalX {
+        final View view;int original,applied;boolean owned;
+        PhysicalX(View view){this.view=view;}
+        int base(){if(owned&&view.getLeft()!=applied)owned=false;return owned?original:view.getLeft();}
+        void move(int left){int base=base();if(view.getLeft()!=left)view.offsetLeftAndRight(left-view.getLeft());original=base;applied=left;owned=base!=left;}
+        void restore(){if(owned&&view.getLeft()==applied)view.offsetLeftAndRight(original-applied);owned=false;}
+    }
+    private final class MiuxPair implements android.view.ViewTreeObserver.OnPreDrawListener,View.OnAttachStateChangeListener {
+        final ViewGroup row;final View home,mine,overlay;final PhysicalX h,m,o;
+        android.view.ViewTreeObserver observer;
+        MiuxPair(ViewGroup row,View home,View mine,View overlay){this.row=row;this.home=home;this.mine=mine;this.overlay=overlay;h=new PhysicalX(home);m=new PhysicalX(mine);o=new PhysicalX(overlay);}
+        void start(){row.addOnAttachStateChangeListener(this);observer=row.getViewTreeObserver();observer.addOnPreDrawListener(this);}
+        void reset(){h.restore();m.restore();o.restore();}
+        void close(){miuxPairs.remove(row);row.removeOnAttachStateChangeListener(this);if(observer!=null&&observer.isAlive())observer.removeOnPreDrawListener(this);reset();if(row.isAttachedToWindow())row.requestLayout();}
+        @Override public void onViewAttachedToWindow(View v){}
+        @Override public void onViewDetachedFromWindow(View v){close();}
+        @Override public boolean onPreDraw(){if(miuxPairs.get(row)==this)try{align();}catch(Exception | LinkageError e){layoutFailure(e);}return true;}
+        void align(){
+            if(layoutFault||!flags[ConfigProvider.SHORT_DRAMA]||!flags[ConfigProvider.GAMES]||!flags[ConfigProvider.MINI_GAMES]
+                    ||row.getParent()!=overlay.getParent()||home.getParent()!=row||mine.getParent()!=row||row.getChildCount()!=5
+                    ||home.getVisibility()!=View.VISIBLE||mine.getVisibility()!=View.VISIBLE){reset();return;}
+            for(int i=0;i<row.getChildCount();i++){View v=row.getChildAt(i);if(v!=home&&v!=mine&&v.getVisibility()!=View.INVISIBLE){reset();return;}}
+            int hw=home.getWidth(),mw=mine.getWidth(),ow=overlay.getWidth(),rw=row.getWidth();
+            int gap=Math.round(8*row.getResources().getDisplayMetrics().density);
+            if(hw<=0||mw<=0||ow<=0||rw<hw+mw+gap||Math.abs(ow-hw)>Math.max(4,hw/8)||Math.abs(ow-mw)>Math.max(4,mw/8)){reset();return;}
+            float oldH=h.base()+hw*.5f,oldM=m.base()+mw*.5f;
+            if(Math.abs(oldM-oldH)<(hw+mw)*.5f){reset();return;}
+            int first=(rw-hw-mw-gap)/2;
+            int hl=oldH<oldM?first:first+mw+gap,ml=oldH<oldM?first+hw+gap:first;
+            h.move(hl);m.move(ml);
+            float newH=hl+hw*.5f,newM=ml+mw*.5f;
+            // OverlayView 是按钮大小的同级浮层。宿主可能按旧槽位，也可能按按钮真实的新坐标布局。
+            float origin=row.getX()-row.getScrollX();
+            float raw=o.base()+ow*.5f-origin,tx=overlay.getTranslationX();
+            boolean oneSelected=home.isSelected()!=mine.isSelected();
+            float selected=home.isSelected()?newH:newM,oldSelected=home.isSelected()?oldH:oldM;
+            float span=(newM-newH)/(oldM-oldH),center;
+            if(oneSelected){
+                // 选中标记与浮层 layout 可能不同帧更新；不沿用上一项的端点。
+                center=selected;
+                if(Math.abs(raw-oldSelected)<=2)center+=tx*span;
+                else if(Math.abs(raw-selected)<=2)center+=tx;
+            }else if(Math.abs(raw-newH)<=2||Math.abs(raw-newM)<=2){center=raw+tx;}
+            else{center=newH+(raw+tx-oldH)*span;}
+            center=Math.max(Math.min(newH,newM),Math.min(Math.max(newH,newM),center));
+            o.move(Math.round(origin+center-ow*.5f-tx));
+        }
+    }
     private void miuxBottomTabs(ViewGroup host){
         if(!flags[ConfigProvider.SHORT_DRAMA]&&!flags[ConfigProvider.GAMES]&&!flags[ConfigProvider.MINI_GAMES])return;
         if(!(host.getParent() instanceof View)||!"tab_container_layout".equals(id((View)host.getParent()))||host.getChildCount()!=1)return;
@@ -346,16 +399,17 @@ final class PresentationFilter {
         ViewGroup nav=(ViewGroup)navigator;
         if(nav.getChildCount()!=1||!(nav.getChildAt(0) instanceof android.widget.FrameLayout))return;
         ViewGroup frame=(ViewGroup)nav.getChildAt(0);
-        android.widget.LinearLayout row=null;
+        android.widget.LinearLayout row=null;View overlay=null;boolean duplicateOverlay=false;
         for(int i=0;i<frame.getChildCount();i++){
             View child=frame.getChildAt(i);
+            if("OverlayView".equals(child.getClass().getSimpleName())){if(overlay!=null)duplicateOverlay=true;overlay=child;}
             if(child.getClass()!=android.widget.LinearLayout.class||child.getId()!=View.NO_ID)continue;
             android.widget.LinearLayout candidate=(android.widget.LinearLayout)child;
             if(candidate.getOrientation()!=android.widget.LinearLayout.HORIZONTAL)continue;
             if(row!=null)return;row=candidate;
         }
         if(row==null||row.getChildCount()!=5)return;
-        java.util.Set<String> seen=new java.util.HashSet<>();List<View> targets=new ArrayList<>(3);
+        java.util.Set<String> seen=new java.util.HashSet<>();List<View> targets=new ArrayList<>(3);View home=null,mine=null;
         for(int i=0;i<row.getChildCount();i++){
             View child=row.getChildAt(i);
             if(child.getClass()!=android.widget.LinearLayout.class||!child.isClickable())return;
@@ -370,20 +424,26 @@ final class PresentationFilter {
             if(!icon||title==null)return;
             String label=title.getText().toString().trim();if(!seen.add(label))return;
             switch(label){
-                case "首页":case "我的":break;
+                case "首页":home=item;break;case "我的":mine=item;break;
                 case "短剧":if(flags[ConfigProvider.SHORT_DRAMA])targets.add(item);break;
                 case "游戏":if(flags[ConfigProvider.GAMES])targets.add(item);break;
                 case "小游戏":if(flags[ConfigProvider.MINI_GAMES])targets.add(item);break;
                 default:return;
             }
         }
-        // 整行五个不同标题全部确认后再动可见性。保留原生槽宽、选中背景和点击坐标。
+        // 整行五个不同标题全部确认后再隐藏；只有三个推广入口都隐藏时再居中原生按钮。
         boolean hasHiddenSlot=false;
         for(View item:targets){
             if(item.getVisibility()==View.VISIBLE){miuxHidden.add(item);item.setVisibility(View.INVISIBLE);}
             if(miuxHidden.contains(item)&&item.getVisibility()==View.INVISIBLE){miuxWanted.add(item);hasHiddenSlot=true;}
         }
         if(hasHiddenSlot)shieldMiuxRow(row);
+        if(targets.size()==3&&hasHiddenSlot&&home!=null&&mine!=null&&overlay!=null&&!duplicateOverlay&&row.isAttachedToWindow()){
+            MiuxPair pair=miuxPairs.get(row);
+            if(pair!=null&&(pair.home!=home||pair.mine!=mine||pair.overlay!=overlay)){pair.close();pair=null;}
+            if(pair==null){pair=new MiuxPair(row,home,mine,overlay);miuxPairs.put(row,pair);pair.start();}
+            miuxWanted.add(home);pair.align();
+        }
     }
     private void bottomTabs(ViewGroup group){
         if(!flags[ConfigProvider.SHORT_DRAMA]&&!flags[ConfigProvider.MINI_GAMES]&&!flags[ConfigProvider.GAMES])return;
