@@ -29,6 +29,10 @@ final class PresentationFilter {
     private final java.util.Map<View,MineBinding> mineBindings=new java.util.WeakHashMap<>();
     private final java.util.Set<String> observed=new java.util.HashSet<>();
     private final java.util.Set<ViewGroup> bottomVisited=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    // MIUX4 只对原本 VISIBLE 的导航项取得可见性控制；两次扫描间可能发生视图复用。
+    private final java.util.Set<View> miuxHidden=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private final java.util.Map<View,Integer> miuxRowShields=new java.util.WeakHashMap<>();
+    private final java.util.Set<View> miuxWanted=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static final android.util.SparseArray<String> RESOURCE_NAMES=new android.util.SparseArray<>();
     // 仅改变两个非编辑轮播标签的绘制文本。点击时商店仍可读取自己绑定的原词。
     private static final TransformationMethod HOME_SEARCH_LABEL = new TransformationMethod(){
@@ -50,10 +54,51 @@ final class PresentationFilter {
     private void restoreChangedViews(){
         for(java.util.Map.Entry<View,OriginalView> entry:new ArrayList<>(changedViews.entrySet()))if(entry.getKey()!=null)try{entry.getValue().restore(entry.getKey());}catch(Exception | LinkageError ignored){}
         changedViews.clear();
+        miuxWanted.clear();releaseMiuxTabs(null);
     }
     private boolean hasUiRules(){if(startTab!=0||!SettingsPolicy.DEFAULT_ORDER.equals(order))return true;for(int i=ConfigProvider.ORCHARD;i<flags.length;i++)if(flags[i])return true;return false;}
     private void layoutFailure(Throwable error){if(!layoutFault)XposedBridge.log("MarketLite: UI layout rule paused ("+error.getClass().getSimpleName()+")");layoutFault=true;restoreChangedViews();for(View grid:new ArrayList<>(mineBindings.keySet()))if(grid!=null)reconcileMineGrid(grid);}
-    private void safeScan(View root){if(layoutFault||!hasUiRules())return;bottomVisited.clear();try{scan(root);}catch(Exception | LinkageError e){layoutFailure(e);}}
+    private void safeScan(View root){
+        if(layoutFault||!hasUiRules())return;
+        bottomVisited.clear();miuxWanted.clear();
+        try{scan(root);releaseMiuxTabs(root);}catch(Exception | LinkageError e){layoutFailure(e);}finally{miuxWanted.clear();}
+    }
+    private static boolean within(View view,View root){
+        for(View v=view;v!=null;v=v.getParent() instanceof View?(View)v.getParent():null)if(v==root)return true;
+        return false;
+    }
+    private boolean retainMiuxChange(View v,View scannedRoot){
+        return scannedRoot!=null&&v.isAttachedToWindow()&&(!within(v,scannedRoot)||miuxWanted.contains(v));
+    }
+    private void releaseMiuxTabs(View scannedRoot){
+        java.util.Iterator<View> it=miuxHidden.iterator();
+        while(it.hasNext()){
+            View v=it.next();
+            if(retainMiuxChange(v,scannedRoot))continue;
+            it.remove();if(v.getVisibility()==View.INVISIBLE)v.setVisibility(View.VISIBLE);
+        }
+        java.util.Iterator<java.util.Map.Entry<View,Integer>> rows=miuxRowShields.entrySet().iterator();
+        while(rows.hasNext()){
+            java.util.Map.Entry<View,Integer> entry=rows.next();View row=entry.getKey();
+            if(retainMiuxChange(row,scannedRoot))continue;
+            int original=entry.getValue();rows.remove();
+            // 宿主在此期间安装点击监听时保留其点击能力。没有替换过任何监听。
+            if(row.isClickable()&&!row.hasOnClickListeners())row.setClickable(false);
+            if(original!=View.IMPORTANT_FOR_ACCESSIBILITY_NO&&original!=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    &&row.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_NO)row.setImportantForAccessibility(original);
+        }
+    }
+    private void shieldMiuxRow(View row){
+        if(row.hasOnClickListeners())return;
+        if(!miuxRowShields.containsKey(row)){
+            if(row.isClickable())return; // 宿主本身就会处理空白，不能接管它。
+            int original=row.getImportantForAccessibility();miuxRowShields.put(row,original);
+            if(original!=View.IMPORTANT_FOR_ACCESSIBILITY_NO&&original!=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+                row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); // 不隐藏后代节点。
+        }
+        miuxWanted.add(row);
+        if(!row.isClickable())row.setClickable(true); // 未命中可见子项才由行自身消耗触摸。
+    }
     void install(ClassLoader loader){
         installHomeIndicator(loader);
         installHomeTransitions(loader);
@@ -227,7 +272,13 @@ final class PresentationFilter {
             if(inside(v,"sticky_header_wrapper"))homeTabs(group);
             else if(flags[ConfigProvider.FEATURED]&&inside(v,"detail_pager_tab_bg_layout"))featuredTab(group);
         }
-        if(n.equals("tab_container")&&v instanceof ViewGroup&&inside(v,"tab_container_layout"))bottomTabs((ViewGroup)v);
+        if(n.equals("tab_container")&&v instanceof ViewGroup&&inside(v,"tab_container_layout")){
+            if("com.xiaomi.market.widget.BottomTabLayoutMiux4".equals(v.getClass().getName())){
+                // 新容器内绝不走旧版递归文字匹配/平移路径，包含未知布局时也原样保留。
+                miuxBottomTabs((ViewGroup)v);return;
+            }
+            bottomTabs((ViewGroup)v);
+        }
         if(flags[ConfigProvider.ORCHARD]&&(n.equals("top_bar_orchard")||(n.equals("entrance")&&inside(v,"main_search_with_download"))))hide=true;
         if(flags[ConfigProvider.SEARCH_AD]&&n.equals("native_search_top_ad_view")){
             collapseAd(v);
@@ -286,6 +337,53 @@ final class PresentationFilter {
     private static ViewGroup tabRow(ViewGroup group){
         while(group.getChildCount()==1&&group.getChildAt(0) instanceof ViewGroup)group=(ViewGroup)group.getChildAt(0);
         return group;
+    }
+    private void miuxBottomTabs(ViewGroup host){
+        if(!flags[ConfigProvider.SHORT_DRAMA]&&!flags[ConfigProvider.GAMES]&&!flags[ConfigProvider.MINI_GAMES])return;
+        if(!(host.getParent() instanceof View)||!"tab_container_layout".equals(id((View)host.getParent()))||host.getChildCount()!=1)return;
+        View navigator=host.getChildAt(0);
+        if(!(navigator instanceof ViewGroup)||!"miuix.bottomnavigation.BottomNavigator".equals(navigator.getClass().getName())||!"tab_container".equals(id(navigator)))return;
+        ViewGroup nav=(ViewGroup)navigator;
+        if(nav.getChildCount()!=1||!(nav.getChildAt(0) instanceof android.widget.FrameLayout))return;
+        ViewGroup frame=(ViewGroup)nav.getChildAt(0);
+        android.widget.LinearLayout row=null;
+        for(int i=0;i<frame.getChildCount();i++){
+            View child=frame.getChildAt(i);
+            if(child.getClass()!=android.widget.LinearLayout.class||child.getId()!=View.NO_ID)continue;
+            android.widget.LinearLayout candidate=(android.widget.LinearLayout)child;
+            if(candidate.getOrientation()!=android.widget.LinearLayout.HORIZONTAL)continue;
+            if(row!=null)return;row=candidate;
+        }
+        if(row==null||row.getChildCount()!=5)return;
+        java.util.Set<String> seen=new java.util.HashSet<>();List<View> targets=new ArrayList<>(3);
+        for(int i=0;i<row.getChildCount();i++){
+            View child=row.getChildAt(i);
+            if(child.getClass()!=android.widget.LinearLayout.class||!child.isClickable())return;
+            ViewGroup item=(ViewGroup)child;TextView title=null;boolean icon=false;
+            if(item.getChildCount()!=2)return;
+            for(int j=0;j<item.getChildCount();j++){
+                View part=item.getChildAt(j);
+                if(part instanceof android.widget.ImageView&&"navigation_icon".equals(id(part)))icon=true;
+                else if(part instanceof TextView&&"navigation_title".equals(id(part)))title=(TextView)part;
+                else return;
+            }
+            if(!icon||title==null)return;
+            String label=title.getText().toString().trim();if(!seen.add(label))return;
+            switch(label){
+                case "首页":case "我的":break;
+                case "短剧":if(flags[ConfigProvider.SHORT_DRAMA])targets.add(item);break;
+                case "游戏":if(flags[ConfigProvider.GAMES])targets.add(item);break;
+                case "小游戏":if(flags[ConfigProvider.MINI_GAMES])targets.add(item);break;
+                default:return;
+            }
+        }
+        // 整行五个不同标题全部确认后再动可见性。保留原生槽宽、选中背景和点击坐标。
+        boolean hasHiddenSlot=false;
+        for(View item:targets){
+            if(item.getVisibility()==View.VISIBLE){miuxHidden.add(item);item.setVisibility(View.INVISIBLE);}
+            if(miuxHidden.contains(item)&&item.getVisibility()==View.INVISIBLE){miuxWanted.add(item);hasHiddenSlot=true;}
+        }
+        if(hasHiddenSlot)shieldMiuxRow(row);
     }
     private void bottomTabs(ViewGroup group){
         if(!flags[ConfigProvider.SHORT_DRAMA]&&!flags[ConfigProvider.MINI_GAMES]&&!flags[ConfigProvider.GAMES])return;
