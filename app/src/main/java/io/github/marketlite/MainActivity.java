@@ -47,8 +47,8 @@ public final class MainActivity extends Activity {
     private void refreshPermissions(){
         if(permissions==null)return;
         android.content.pm.PackageInfo market=MarketVersion.installed(this);
-        boolean supported=MarketVersion.matchesLegacy(market),connected=moduleReady(supported),manager=installed(VECTOR),kernel=installed(KERNELSU);
-        if(marketStatus!=null)marketStatus.setText(market==null?"未检测到小米应用商店":market.versionName+" ("+MarketVersion.code(market)+") · "+(supported?"澎湃 3 适配":"待适配"));
+        boolean supported=MarketVersion.matchesKnownBuild(market),connected=moduleReady(supported),manager=installed(VECTOR),kernel=installed(KERNELSU);
+        if(marketStatus!=null)marketStatus.setText(market==null?"未检测到小米应用商店":market.versionName+" ("+MarketVersion.code(market)+") · "+(supported?"已匹配此商店版本的规则":"此商店版本暂无匹配规则"));
         if(vectorStatus!=null){vectorStatus.setText(!supported?"当前商店没有匹配的去广告规则":!manager?"未检测到 Vector 管理器":connected?"已验证 · 商店模块最近连接成功":"尚未验证 · 启用模块及建议作用域后打开商店");vectorStatus.setTextColor(connected?ACCENT:MUTED);}
         if(rootStatus!=null){rootStatus.setText(probingRoot?"正在检查 Root…":rootState==1?"已验证 · Root 权限正常":rootState==0?"未获 Root 授权或检查失败":!kernel?"未检测到 KernelSU · Root 未验证":"尚未验证 · 请检查 Root 权限");rootStatus.setTextColor(rootState==1?ACCENT:MUTED);}
         if(moduleNotice!=null){moduleNotice.setText(!supported?"当前商店没有匹配的去广告规则。点击查看版本。":!manager?"缺少 Vector：配置暂不可用。":"尚未验证商店模块连接，配置暂不可用。请到首页检查。");moduleNotice.setVisibility(connected?View.GONE:View.VISIBLE);}
@@ -237,7 +237,7 @@ public final class MainActivity extends Activity {
             groupHeading("去广告","开启开关即可去除对应页面中的广告与推荐");
             LinearLayout c=pageCard("开屏");toggle(c,"去除开屏广告","包括切回前台的开屏展示。","splash");
             c=pageCard("应用详情");toggle(c,"去除详情页广告与推荐","控制详情页广告、横幅、视频及推荐。","detail");
-            c=pageCard("搜索");toggle(c,"去除搜索结果广告","隐藏顶部广告容器。","search_ad");toggle(c,"去除搜索引导推荐（实验）","仅保留搜索历史及未匹配内容。","search_history_only");
+            c=pageCard("搜索");toggle(c,"去除搜索结果广告","隐藏顶部广告容器。","search_ad");toggle(c,"去除搜索引导推荐（实验）","隐藏首页和搜索页的搜索框推广词；搜索引导页仅保留搜索历史，不改输入的关键词。","search_history_only");
             c=pageCard("下载管理");toggle(c,"去除下载页推荐（实验）","仅处理已识别的下载推荐展示模型。","download");
             c=pageCard("我的");toggle(c,"去除升级页推荐","仅处理应用升级的推荐分组。","update");toggle(c,"去除底部推荐","隐藏我的页面广告容器。","mine_recommend");
             groupHeading("功能开关","按照所在页面管理入口与展示方式");

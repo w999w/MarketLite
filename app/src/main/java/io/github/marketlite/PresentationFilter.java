@@ -1,6 +1,9 @@
 package io.github.marketlite;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
+import android.graphics.Rect;
+import android.text.method.TransformationMethod;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -27,6 +30,12 @@ final class PresentationFilter {
     private final java.util.Set<String> observed=new java.util.HashSet<>();
     private final java.util.Set<ViewGroup> bottomVisited=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static final android.util.SparseArray<String> RESOURCE_NAMES=new android.util.SparseArray<>();
+    // 仅改变两个非编辑轮播标签的绘制文本。点击时商店仍可读取自己绑定的原词。
+    private static final TransformationMethod HOME_SEARCH_LABEL = new TransformationMethod(){
+        @Override public CharSequence getTransformation(CharSequence source,View view){return "搜索应用";}
+        @Override public void onFocusChanged(View view,CharSequence source,boolean focused,int direction,Rect previous){}
+    };
+    private static final ColorStateList HIDDEN_HINT = new ColorStateList(new int[][]{new int[0]},new int[]{0});
     private int detailViewId=-1,pagerViewId=-1;
     private boolean layoutFault;
     private boolean initialTabAttempted;
@@ -185,6 +194,32 @@ final class PresentationFilter {
         if(detailViewId<0){detailViewId=decor.getResources().getIdentifier("detail_pager_tab_bg_layout","id","com.xiaomi.market");pagerViewId=decor.getResources().getIdentifier("pager_tab_container","id","com.xiaomi.market");}
         if(detailViewId==0||pagerViewId==0)return;View detail=decor.findViewById(detailViewId);if(detail==null)return;View pager=detail.findViewById(pagerViewId);if(pager instanceof ViewGroup)featuredTab((ViewGroup)pager);
     }
+    private void searchPrompt(View view,String name){
+        if(("search_text_switcher_one".equals(name)||"search_text_switcher_two".equals(name))&&view.getClass()==TextView.class){
+            if(!(view.getParent() instanceof View))return;
+            View parent=(View)view.getParent();
+            if(!"search_text_switcher".equals(id(parent))||!"com.xiaomi.market.widget.SearchTextViewSwitcher".equals(parent.getClass().getName()))return;
+            TextView label=(TextView)view;
+            if(label.getTransformationMethod()!=HOME_SEARCH_LABEL){
+                OriginalView state=remember(label);
+                state.previousTransform=label.getTransformationMethod();state.searchLabelChanged=true;
+                label.setTransformationMethod(HOME_SEARCH_LABEL);
+            }
+        }else if("input".equals(name)&&view instanceof android.widget.AutoCompleteTextView&&"ClearableAutoCompleteTextView".equals(view.getClass().getSimpleName())
+                &&"android".equals(view.getResources().getResourcePackageName(view.getId()))){
+            for(android.view.ViewParent p=view.getParent();p instanceof View;p=p.getParent()){
+                View panel=(View)p;
+                if(!"search_panel".equals(id(panel))||!"ActionBarSearchViewH5".equals(panel.getClass().getSimpleName()))continue;
+                // 保留 hint 原值、输入文字及其颜色，避免干扰商店的空查询和输入法处理。
+                TextView input=(TextView)view;
+                if(input.getHintTextColors()!=HIDDEN_HINT){
+                    OriginalView state=remember(input);state.previousHintColors=input.getHintTextColors();state.searchHintChanged=true;
+                    input.setHintTextColor(HIDDEN_HINT);
+                }
+                break;
+            }
+        }
+    }
     private void scan(View v){
         String n=id(v);boolean hide=false;
         if(n.equals("pager_tab_container")&&v instanceof ViewGroup){
@@ -202,7 +237,10 @@ final class PresentationFilter {
             }
             return;
         }
-        if(flags[ConfigProvider.SEARCH_HISTORY_ONLY]&&(n.equals("hot_word_root")||n.equals("hotwords_root")||n.equals("search_related_recommend_root")))hide=true;
+        if(flags[ConfigProvider.SEARCH_HISTORY_ONLY]){
+            searchPrompt(v,n);
+            if(n.equals("hot_word_root")||n.equals("hotwords_root")||n.equals("search_related_recommend_root"))hide=true;
+        }
         if(flags[ConfigProvider.SEARCH_END]&&v instanceof TextView&&"到底啦".contentEquals(((TextView)v).getText())&&insideSearchGuide(v))hide=true;
         if(n.equals("tab_view_root")&&inside(v,"tab_container_layout")){
             String[] tabs={"首页","短剧","游戏","小游戏","我的"};
@@ -269,7 +307,9 @@ final class PresentationFilter {
     private static final class OriginalView {
         final int visibility,height,width,top,bottom;
         final float weight;
-        boolean resized,collapsed,visibilityChanged,translated;
+        boolean resized,collapsed,visibilityChanged,translated,searchLabelChanged,searchHintChanged;
+        TransformationMethod previousTransform;
+        ColorStateList previousHintColors;
         int appliedWidth,appliedVisibility;float appliedWeight,appliedTranslation;
         final float translationX;
         final ViewGroup.LayoutParams originalParams;
@@ -278,6 +318,11 @@ final class PresentationFilter {
             if(originalParams instanceof ViewGroup.MarginLayoutParams){ViewGroup.MarginLayoutParams m=(ViewGroup.MarginLayoutParams)originalParams;top=m.topMargin;bottom=m.bottomMargin;}else{top=bottom=0;}
         }
         void restore(View v){
+            if(v instanceof TextView){
+                TextView text=(TextView)v;
+                if(searchLabelChanged&&text.getTransformationMethod()==HOME_SEARCH_LABEL)text.setTransformationMethod(previousTransform);
+                if(searchHintChanged&&text.getHintTextColors()==HIDDEN_HINT)text.setHintTextColor(previousHintColors);
+            }
             if(visibilityChanged&&v.getVisibility()==appliedVisibility)v.setVisibility(visibility);
             if(translated&&v.getTranslationX()==appliedTranslation)v.setTranslationX(translationX);
             ViewGroup.LayoutParams lp=v.getLayoutParams();if(lp==originalParams&&lp!=null){boolean changed=false;

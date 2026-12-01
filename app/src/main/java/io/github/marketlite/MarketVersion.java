@@ -20,7 +20,7 @@ final class MarketVersion {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 
-    static boolean matchesLegacy(PackageInfo info) {
-        return info != null && "4.131.s.00".equals(info.versionName) && code(info) == 40008780L;
+    static boolean matchesKnownBuild(PackageInfo info) {
+        return info != null && KnownMarketBuild.matches(info.versionName, code(info));
     }
 }

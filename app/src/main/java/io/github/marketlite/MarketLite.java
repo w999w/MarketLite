@@ -24,7 +24,7 @@ public final class MarketLite implements IXposedHookLoadPackage {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Context ctx = (Context) param.args[0];
                 if (!PACKAGE.equals(ctx.getPackageName())||!attached.compareAndSet(false,true)) return;
-                if (!MarketVersion.matchesLegacy(MarketVersion.installed(ctx))) {
+                if (!MarketVersion.matchesKnownBuild(MarketVersion.installed(ctx))) {
                     XposedBridge.log("MarketLite: no profile for installed market version");
                     return;
                 }
