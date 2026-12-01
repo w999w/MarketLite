@@ -10,7 +10,7 @@
 
 [下载 1.1.3 正式版](https://github.com/w999w/MarketLite/releases/download/v1.1.3/MarketLite-1.1.3.apk) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite/releases)
 
-下一版 1.2.0 将采用浅色玻璃界面。配置按「去广告」「界面」「工具」分组，Root 工具默认收起。两仓提供同一份 APK。
+当前正式版为 **1.1.3（versionCode 17）**。模块首页可查看商店版本、适配状态和 Vector 连接情况；配置页可管理广告展示、首页标签和底部入口。源码仓库和模块仓库提供相同签名的 APK。
 
 1.1.3 SHA-256：`AD3E9E488B19D4009ED3E0E2A111272430134C7C4742E5F914A32A327BAC01D4`
 
@@ -22,15 +22,11 @@
 
 ## 实机截图
 
-下图为 1.2.0 界面预览，在小米 14 Pro（澎湃 4）实机截取，已裁掉系统状态栏。
+「短剧」「游戏」「小游戏」可以单独隐藏。只保留「首页」和「我的」时，两个按钮在底栏中央并排，保持原有大小。下图上方为调整前、下方为调整后。
 
-<p><img src="docs/screenshots/home.webp" width="32%" alt="模块首页：商店适配状态与 Vector 连接"> <img src="docs/screenshots/settings.webp" width="32%" alt="模块配置：去广告、界面、工具三个分区"></p>
+![小米应用商店底部按钮居中效果](docs/screenshots/center-tabs.webp)
 
-**商店底栏**：仅保留「首页」和「我的」时，按钮与外层圆角背景一同居中收缩。
-
-![实机商店底部自适应胶囊](docs/screenshots/bottom-bar.webp)
-
-[此前的入口隐藏对照](docs/screenshots/hide-tabs.webp) · [此前的按钮居中对照](docs/screenshots/center-tabs.webp)
+[查看隐藏三个入口的实机对照](docs/screenshots/hide-tabs.webp)
 
 ## 实机测试环境
 
