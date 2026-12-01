@@ -1,8 +1,16 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#007B72" android:pathData="M24,4 H84 A20,20 0,0 1,104 24 V84 A20,20 0,0 1,84 104 H24 A20,20 0,0 1,4 84 V24 A20,20 0,0 1,24 4 Z" />
-    <path android:fillColor="#E1F2EE" android:pathData="M28,42 H79 L84,81 Q84,87 78,87 H29 Q23,87 24,81 Z" />
-    <path android:fillColor="#00000000" android:strokeColor="#E1F2EE" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M41,42 V34 A13,13 0,0 1,67 34 V42" />
-    <path android:fillColor="#007B72" android:pathData="M54,49 L58,60 L69,64 L58,68 L54,79 L50,68 L39,64 L50,60 Z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M84,16 L87,24 L95,27 L87,30 L84,38 L81,30 L73,27 L81,24 Z" />
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <path android:fillColor="@color/marketlite_icon_white"
+        android:pathData="M22.5 0 H77.5 A22.5 22.5 0 0 1 100 22.5 V77.5 A22.5 22.5 0 0 1 77.5 100 H22.5 A22.5 22.5 0 0 1 0 77.5 V22.5 A22.5 22.5 0 0 1 22.5 0 Z" />
+    <path android:fillColor="@color/marketlite_icon_blue"
+        android:pathData="M27 45 L37 45 L37 66 L47 66 L47 75 L31 75 Q27 75 27 71 Z" />
+    <path android:fillColor="@color/marketlite_icon_green"
+        android:pathData="M47 66 L63 66 L63 45 L73 45 L73 71 Q73 75 69 75 L47 75 Z" />
+    <path android:fillColor="@color/marketlite_icon_coral"
+        android:pathData="M29 28 Q30 25 34 25 L45 25 L41 45 Q40 51 33 51 L29 51 Q22 51 22 45 Z" />
+    <path android:fillColor="@color/marketlite_icon_yellow"
+        android:pathData="M45 25 L59 25 L60 45 Q60 51 53 51 L48 51 Q41 51 41 45 Z" />
+    <path android:fillColor="@color/marketlite_icon_blue"
+        android:pathData="M59 25 L68 25 Q71 25 72 29 L78 44 Q79 51 72 51 L67 51 Q60 51 60 45 Z" />
 </vector>

@@ -1,53 +1,52 @@
-# 商店轻享 · MarketLite
+# <img src="docs/branding/marketlite-icon.png" width="44" height="44" alt="街角铺图标"> 商店轻享 · MarketLite
 
-小米应用商店的界面自定义模块，由 ChatGPT 编写，与用户共同实机测试。免费开源（GPL-3.0-or-later）。
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![ChatGPT 辅助开发](https://img.shields.io/badge/ChatGPT-辅助开发-367968?style=flat-square)](https://chatgpt.com/) ![模块语言 Java](https://img.shields.io/badge/模块-Java-B65319?style=flat-square) ![构建脚本 PowerShell](https://img.shields.io/badge/构建脚本-PowerShell-2465AA?style=flat-square) [![正式版 1.2.0](https://img.shields.io/badge/正式版-1.2.0-287A54?style=flat-square)](https://github.com/w999w/MarketLite/releases/tag/v1.2.0)
 
-非小米官方项目，按现状提供，不保证兼容所有版本。
+为小米应用商店减少广告和推荐，保留常用入口。**[下载正式版 APK](https://github.com/w999w/MarketLite/releases/download/v1.2.0/MarketLite-1.2.0.apk)** · [源码仓库](https://github.com/w999w/MarketLite) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite)
 
-## 下载
+## 功能
 
-[GitHub Releases（下载安装包）](https://github.com/w999w/MarketLite/releases)
+1. **减少广告与推荐**：按需隐藏开屏、应用详情、搜索、下载管理和升级页中已识别的展示位。
+2. **整理首页与搜索**：隐藏搜索框推广词，自选首页标签、顺序和默认打开的页面。
+3. **精简底部导航**：短剧、游戏、小游戏可分别隐藏，剩余按钮和圆角底栏随数量调整。
+4. **自选「我的」入口**：保留常用快捷方式，隐藏不需要的入口与底部推荐。
+5. **查看模块状态**：在设置首页查看商店版本、规则是否匹配，以及 Vector 最近是否连接成功。
 
-[下载 1.1.3 正式版](https://github.com/w999w/MarketLite/releases/download/v1.1.3/MarketLite-1.1.3.apk) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite/releases)
+## 截图
 
-当前正式版为 **1.1.3（versionCode 17）**。模块首页可查看商店版本、适配状态和 Vector 连接情况；配置页可管理广告展示、首页标签和底部入口。源码仓库和模块仓库提供相同签名的 APK。
+**模块界面** · 首页查看适配与连接状态；配置按「去广告」「界面」「工具」分类。
 
-1.1.3 SHA-256：`AD3E9E488B19D4009ED3E0E2A111272430134C7C4742E5F914A32A327BAC01D4`
+<p><img src="docs/screenshots/home.webp" width="34%" alt="商店轻享首页"> <img src="docs/screenshots/settings.webp" width="34%" alt="去广告设置页"></p>
 
-1.0.1 起采用 `io.github.w999w.marketlite`，符合 Xposed 模块仓库的 GitHub 用户名前缀要求。旧包 `io.github.marketlite` 的配置不会自动迁移；请先在 Vector 停用旧模块、安装并启用新模块、重新设置配置，确认有效后再考虑卸载旧应用。不要同时启用两个版本。
+**默认优化效果** · 首页搜索框的推广词变为「搜索应用」，搜索与下载管理入口保留。上图为优化前，下图为优化后。
 
-- 使用 Vector/Xposed 兼容框架，建议作用域仅为 `com.xiaomi.market` 主进程。
-- 功能包括广告与推荐的展示调整、首页标签管理、底栏与个人页快捷入口；不修改安全检查、安装验证、下载请求或设备标识。
-- 普通界面设置无需 Root；终止商店与主用户级快应用卸载/恢复才需要单独授权。
+![默认搜索框优化前后对照](docs/screenshots/default-search.webp)
 
-## 实机截图
+**自定义效果** · 默认保留普通「游戏」入口；如果也将它隐藏，底栏只留「首页」和「我的」，外层胶囊随之收窄。
 
-「短剧」「游戏」「小游戏」可以单独隐藏。只保留「首页」和「我的」时，两个按钮在底栏中央并排，保持原有大小。下图上方为调整前、下方为调整后。
+![仅保留首页与我的时的自适应底栏](docs/screenshots/bottom-bar.webp)
 
-![小米应用商店底部按钮居中效果](docs/screenshots/center-tabs.webp)
+## 环境
 
-[查看隐藏三个入口的实机对照](docs/screenshots/hide-tabs.webp)
+| 机型 | 系统 | 商店版本 | 验证范围 |
+| --- | --- | --- | --- |
+| 小米 14 Pro | 澎湃 4 · OS4.0.2.0.XNBCNXM · Android 17 | 4.131.s.00（40008780） | 实机安装；搜索优化、底栏和设置界面 |
+| 小米 14 Pro | 澎湃 3 · OS3.0.310.0.WNBCNXM · Android 16 | 4.131.s.00（40008780） | 历史实测，未对本版做完整回归 |
 
-## 实机测试环境
+在 **Vector** 中启用「商店轻享」，作用域只选小米应用商店（`com.xiaomi.market`），然后重新启动商店。按商店**版本名和版本码**匹配规则，未知版本不套用已知规则。显示设置不需要单独授予模块 Root，系统工具另行授权。
 
-| 项目 | 测试环境 |
-| --- | --- |
-| 机型 | Xiaomi 14 Pro（23116PN5BC / shennong） |
-| 系统 | HyperOS 3.0.310.0.WNBCNXM（中国大陆版） |
-| Android | 16 |
-| 小米应用商店 | 4.131.s.00 |
-| 模块框架 | Vector |
+## 如何恢复
 
-以上为澎湃 3 历史实测。另在同型号的澎湃 4（OS4.0.2.0.XNBCNXM / Android 17）确认商店仍为 `4.131.s.00`（`40008780`），实机验证过搜索框推广词隐藏、搜索结果顶部广告折叠和底栏隐藏。规则按**商店版本名和版本码**匹配，而非按系统大版本匹配。其他组合不启用该套规则；未逐页复现的广告不算已验证。
+- **恢复某一项**：在模块配置中关闭对应的「去除」开关，或重新开启「显示」开关，然后重新进入商店页面。
+- **恢复整个商店界面**：在 Vector 停用模块，强行停止并重新打开小米应用商店。不必清除商店数据。
+- **曾卸载快应用框架**：先在「配置 → 工具」中恢复；单纯停用或卸载模块不会恢复该系统组件。详见[快应用恢复指南](https://github.com/w999w/MarketLite/blob/main/docs/quick-app-recovery.md)。
 
-## 使用与恢复
+## 借鉴项目与作者
 
-安装后在 Vector 启用模块并使用模块建议范围，重新打开商店；应用首页提供权限检查与 GitHub Releases 更新检查。设置保存后自动同步，已经加载的数据可能需要重新进入对应页面。下载新版本后由 Android 系统确认安装。
+- 商店适配思路参考 [NewFuckMarketAds](https://github.com/callng/NewFuckMarketAds)，原项目作者：[callng](https://github.com/callng)。
+- 模块框架：[Vector](https://github.com/JingMatrix/Vector)，维护方：[JingMatrix](https://github.com/JingMatrix)。
+- 本项目维护：[w999w](https://github.com/w999w)。商店轻享是独立社区项目，非小米官方应用。
 
-停用模块或卸载本应用后，强行停止并重新打开商店，即可恢复原始界面；卸载本应用会清除本地配置。通过系统工具卸载的快应用框架不会随本应用卸载自动恢复，请参阅 [快应用命令与恢复](docs/quick-app-recovery.md)。
+## 开源协议
 
-## 构建
-
-JDK 17、Gradle 8.11.1、Android SDK 35：`gradle :app:assembleDebug`。本地工作目录中的 `build-local.ps1`、`test-local.ps1` 用于已有 Windows 测试环境。CI 的 debug 签名可能与本地测试 APK 不同，不保证直接覆盖安装。
-
-适配参考：[NewFuckMarketAds](https://github.com/callng/NewFuckMarketAds)（GPL-3.0）。[GPL-3.0 许可证](https://www.gnu.org/licenses/gpl-3.0.html)。
+以 [GNU GPL-3.0-or-later](https://github.com/w999w/MarketLite/blob/main/LICENSE) 授权。

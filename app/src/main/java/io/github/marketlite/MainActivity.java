@@ -15,27 +15,57 @@ import android.widget.*;
 
 /** 单独的配置应用：页面、权限检测、用户主动的系统工具操作均在本进程中执行。 */
 public final class MainActivity extends Activity {
-    private static final int INK=0xff172529, MUTED=0xff697778, ACCENT=0xff007b72, BG=0xfff2f6f5;
-    private LinearLayout content;
-    private SharedPreferences prefs,permissions;
+    private static final int INK=0xff172941, MUTED=0xff4e627b, ACCENT=0xff394e9c;
+    private static final int HOME=0, SETTINGS=1, ABOUT=2, HELP=3;
+    private static final int ADS=0, INTERFACE=1, TOOLS=2;
+    private static final String[] CATEGORIES={"去广告","界面","工具"};
     private static final String VECTOR="org.matrix.vector.manager",KERNELSU="me.weishu.kernelsu";
     private static final String PROJECT_URL=GithubUpdates.PROJECT;
+    private LinearLayout content,rootActions;
+    private ScrollView scroll;
+    private final int[] offsets=new int[6]; // Home, about, help and three settings categories.
+    private int page=HOME,category=ADS,helpOrigin=SETTINGS,interfaceGroup=-1;
+    private boolean rootExpanded;
+    private SharedPreferences prefs,permissions;
     private final java.util.List<LinearLayout> moduleCards=new java.util.ArrayList<>();
-    private TextView vectorStatus,rootStatus,moduleNotice,rootNotice;
-    private LinearLayout rootActions;
+    private TextView vectorStatus,rootStatus,moduleNotice,rootNotice,quickStatus,marketStatus,marketVersion;
     private long installedAt,lastRootCheck;
     private int rootState=-1;
     private boolean probingRoot,checkingUpdate;
     private final SharedPreferences.OnSharedPreferenceChangeListener permissionChanges=(p,k)->{if(ConfigProvider.MARKET_SEEN.equals(k))runOnUiThread(this::refreshPermissions);};
-    private TextView quickStatus,marketStatus;
     private PopupWindow locationPopup;
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
-    @Override public void onCreate(Bundle state){super.onCreate(state);AppErrors.install(this);prefs=getSharedPreferences(ConfigProvider.PREFS,0);permissions=getSharedPreferences(ConfigProvider.PERMISSIONS,0);try{installedAt=getPackageManager().getPackageInfo(getPackageName(),0).lastUpdateTime;}catch(Exception ignored){}permissions.registerOnSharedPreferenceChangeListener(permissionChanges);show(0);String crash=AppErrors.takePending(this);if(crash!=null)AppErrors.show(this,crash);else if(!permissions.getBoolean("intro_seen",false)){permissions.edit().putBoolean("intro_seen",true).apply();permissionGuide();}}
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);AppErrors.install(this);
+        prefs=getSharedPreferences(ConfigProvider.PREFS,0);permissions=getSharedPreferences(ConfigProvider.PERMISSIONS,0);
+        try{installedAt=getPackageManager().getPackageInfo(getPackageName(),0).lastUpdateTime;}catch(Exception ignored){}
+        permissions.registerOnSharedPreferenceChangeListener(permissionChanges);
+        if(state!=null){
+            page=state.getInt("page",HOME);category=state.getInt("category",ADS);helpOrigin=state.getInt("origin",SETTINGS);
+            rootExpanded=state.getBoolean("expanded");interfaceGroup=state.getInt("group",-1);
+            int[] saved=state.getIntArray("offsets");if(saved!=null&&saved.length==offsets.length)System.arraycopy(saved,0,offsets,0,saved.length);
+        }
+        render();String crash=AppErrors.takePending(this);
+        if(crash!=null)AppErrors.show(this,crash);else if(!permissions.getBoolean("intro_seen",false)){permissions.edit().putBoolean("intro_seen",true).apply();permissionGuide();}
+    }
+    private int scrollKey(){return page==SETTINGS?3+category:page==HOME?0:page==ABOUT?1:2;}
+    private void rememberScroll(){if(scroll!=null)offsets[scrollKey()]=scroll.getScrollY();}
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);rememberScroll();out.putIntArray("offsets",offsets);out.putInt("page",page);out.putInt("category",category);
+        out.putInt("origin",helpOrigin);out.putInt("group",interfaceGroup);out.putBoolean("expanded",rootExpanded);
+    }
     @Override protected void onResume(){super.onResume();refreshQuickStatus();refreshPermissions();try{getContentResolver().notifyChange(ConfigProvider.FLAGS_URI,null);}catch(Exception e){AppErrors.show(this,"通知模块刷新",e,null);}if(permissions.getBoolean("auto_root_check",false)&&android.os.SystemClock.elapsedRealtime()-lastRootCheck>3000)checkRoot(false);}
     @Override protected void onPause(){if(locationPopup!=null)locationPopup.dismiss();super.onPause();}
     @Override protected void onDestroy(){if(permissions!=null)permissions.unregisterOnSharedPreferenceChangeListener(permissionChanges);super.onDestroy();}
     private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(bold)v.setTypeface(null,Typeface.BOLD);return v;}
     private GradientDrawable round(int color,int radius){GradientDrawable b=new GradientDrawable();b.setColor(color);b.setCornerRadius(dp(radius));return b;}
+    private LinearLayout column(){LinearLayout c=new LinearLayout(this);c.setOrientation(LinearLayout.VERTICAL);return c;}
+    private LinearLayout.LayoutParams full(){return new LinearLayout.LayoutParams(-1,-2);}
+    private LinearLayout.LayoutParams share(){return new LinearLayout.LayoutParams(0,-2,1);}
+    private void pad(View v,int left,int top,int right,int bottom){v.setPadding(dp(left),dp(top),dp(right),dp(bottom));}
+    private boolean narrow(){android.content.res.Configuration c=getResources().getConfiguration();return c.fontScale>1.25f||c.screenWidthDp<350;}
+    private void selectable(View v){android.util.TypedValue out=new android.util.TypedValue();if(getTheme().resolveAttribute(android.R.attr.selectableItemBackground,out,true)&&out.resourceId!=0)v.setForeground(getDrawable(out.resourceId));v.setFocusable(true);}
+    private void divider(LinearLayout c){View line=new View(this);line.setBackgroundColor(0x2549608c);c.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));}
     private boolean installed(String packageName){try{getPackageManager().getPackageInfo(packageName,0);return true;}catch(Exception e){return false;}}
     private boolean moduleReady(boolean supported){return supported&&permissions!=null&&installed(VECTOR)&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>0&&permissions.getLong(ConfigProvider.MARKET_SEEN,0)>=installedAt;}
     private void openManager(String pkg){try{Intent intent=getPackageManager().getLaunchIntentForPackage(pkg);if(intent!=null)startActivity(intent);else Toast.makeText(this,"未检测到管理器，请先安装。",Toast.LENGTH_LONG).show();}catch(Exception e){AppErrors.show(this,"打开权限管理器",e,null);}}
@@ -48,8 +78,9 @@ public final class MainActivity extends Activity {
         if(permissions==null)return;
         android.content.pm.PackageInfo market=MarketVersion.installed(this);
         boolean supported=MarketVersion.matchesKnownBuild(market),connected=moduleReady(supported),manager=installed(VECTOR),kernel=installed(KERNELSU);
-        if(marketStatus!=null)marketStatus.setText(market==null?"未检测到小米应用商店":market.versionName+" ("+MarketVersion.code(market)+") · "+(supported?"已匹配此商店版本的规则":"此商店版本暂无匹配规则"));
-        if(vectorStatus!=null){vectorStatus.setText(!supported?"当前商店没有匹配的去广告规则":!manager?"未检测到 Vector 管理器":connected?"已验证 · 商店模块最近连接成功":"尚未验证 · 启用模块及建议作用域后打开商店");vectorStatus.setTextColor(connected?ACCENT:MUTED);}
+        if(marketStatus!=null)marketStatus.setText(market==null?"未检测到应用商店":supported?"适配规则已匹配":"当前版本暂无适配规则");
+        if(marketVersion!=null)marketVersion.setText(market==null?"请先安装小米应用商店。":"小米应用商店  "+market.versionName+"  ("+MarketVersion.code(market)+")");
+        if(vectorStatus!=null){vectorStatus.setText(!supported?"当前商店没有匹配规则。":!manager?"未检测到 Vector 管理器。":connected?"已验证 · 商店已连接模块":"未验证 · 启用模块后重新打开商店。" );vectorStatus.setTextColor(connected?ACCENT:MUTED);}
         if(rootStatus!=null){rootStatus.setText(probingRoot?"正在检查 Root…":rootState==1?"已验证 · Root 权限正常":rootState==0?"未获 Root 授权或检查失败":!kernel?"未检测到 KernelSU · Root 未验证":"尚未验证 · 请检查 Root 权限");rootStatus.setTextColor(rootState==1?ACCENT:MUTED);}
         if(moduleNotice!=null){moduleNotice.setText(!supported?"当前商店没有匹配的去广告规则。点击查看版本。":!manager?"缺少 Vector：配置暂不可用。":"尚未验证商店模块连接，配置暂不可用。请到首页检查。");moduleNotice.setVisibility(connected?View.GONE:View.VISIBLE);}
         for(LinearLayout card:moduleCards)gate(card,connected);
@@ -62,18 +93,36 @@ public final class MainActivity extends Activity {
         if(probingRoot)return;probingRoot=true;lastRootCheck=android.os.SystemClock.elapsedRealtime();refreshPermissions();
         executeRoot(RootCommands.Operation.CHECK,(result,error)->{rootState=result!=null&&result.isRoot()?1:result!=null&&result.timedOut?-1:0;probingRoot=false;permissions.edit().putBoolean("auto_root_check",rootState==1).apply();refreshPermissions();if(manual&&rootState!=1)AppErrors.show(this,"检查 Root 权限",error,result==null?null:result.details(RootCommands.Operation.CHECK));});
     }
-    private void heading(String s){TextView t=text(s,15,ACCENT,true);t.setPadding(dp(6),dp(20),0,dp(8));content.addView(t);}
-    private LinearLayout card(){LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(18),dp(16),dp(18),dp(16));c.setBackground(round(Color.WHITE,18));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);content.addView(c,lp);return c;}
-    private void row(LinearLayout c,String title,String note){c.addView(text(title,17,INK,true));TextView v=text(note,13,MUTED,false);v.setPadding(0,dp(5),0,dp(12));c.addView(v);}
-    private void toggle(LinearLayout c,String label,String note,String key){Switch s=new Switch(this);s.setText(label);s.setTextColor(INK);s.setTextSize(16);s.setPadding(0,dp(8),0,dp(5));s.setChecked(prefs.getBoolean(key,ConfigProvider.defaultValue(key)));s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,on).apply());c.addView(s,new LinearLayout.LayoutParams(-1,-2));description(c,note,location(key));}
-    private Switch visibleToggle(LinearLayout c,String label,String key){Switch s=new Switch(this);s.setText("显示"+label);s.setTextColor(INK);s.setTextSize(16);s.setPadding(0,dp(8),0,dp(5));s.setChecked(!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());c.addView(s,new LinearLayout.LayoutParams(-1,-2));description(c,"开启保留入口，关闭隐藏入口。",location(key));return s;}
-    private LinearLayout functionBlock(LinearLayout parent){LinearLayout block=new LinearLayout(this);block.setOrientation(1);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(5);p.bottomMargin=dp(5);parent.addView(block,p);return block;}
+    private void heading(String title){TextView t=text(title,15,ACCENT,true);pad(t,4,6,4,8);content.addView(t);}
+    private LinearLayout card(boolean hero){
+        LinearLayout c=column();c.setBackground(GlassUi.panel(this,hero));pad(c,18,15,18,14);
+        LinearLayout.LayoutParams lp=full();lp.bottomMargin=dp(12);content.addView(c,lp);return c;
+    }
+    private LinearLayout card(){return card(false);}
+    private void row(LinearLayout c,String title,String note){TextView t=text(title,16,INK,true);pad(t,0,6,0,3);c.addView(t);TextView v=text(note,14,MUTED,false);pad(v,0,0,0,8);c.addView(v);}
+    private Switch settingSwitch(LinearLayout c,String label,boolean value){
+        Switch s=new Switch(this);s.setText(label);s.setTextColor(INK);s.setTextSize(16);s.setSwitchPadding(dp(12));s.setMinHeight(dp(48));s.setSingleLine(false);s.setChecked(value);
+        styleSwitch(s);c.addView(s,full());return s;
+    }
+    private void styleSwitch(Switch s){
+        int[][] states={{android.R.attr.state_checked},{}};
+        s.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{ACCENT,0xfff2f6fd}));
+        s.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{0xffaebef7,0xff97a5b7}));
+    }
+    private void toggle(LinearLayout c,String label,String note,String key){
+        Switch s=settingSwitch(c,label,prefs.getBoolean(key,ConfigProvider.defaultValue(key)));
+        s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,on).apply());description(c,note,location(key));
+    }
+    private Switch visibleToggle(LinearLayout c,String label,String key){
+        Switch s=settingSwitch(c,"显示"+label,!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));
+        s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());description(c,"开启保留入口，关闭隐藏入口。",location(key));return s;
+    }
     private void functionHeader(LinearLayout c,String title,TextView action){
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setMinimumHeight(dp(32));top.addView(text(title,16,INK,false),new LinearLayout.LayoutParams(0,-2,1));if(action!=null)top.addView(action);c.addView(top,new LinearLayout.LayoutParams(-1,-2));
     }
     private void mineShortcuts(LinearLayout c){
         Switch[] switches=new Switch[ConfigProvider.MINE_LABELS.length];
-        TextView all=text("全部关闭",14,ACCENT,true);all.setPadding(dp(8),dp(4),dp(8),dp(4));all.setBackground(round(0xffd9ebe7,7));functionHeader(c,"快捷入口",all);
+        TextView all=text("全部关闭",14,ACCENT,true);all.setGravity(Gravity.CENTER);pad(all,8,2,8,2);all.setMinimumHeight(dp(48));selectable(all);functionHeader(c,"快捷入口",all);
         Runnable refresh=()->{boolean shown=false;for(Switch s:switches)if(s!=null&&s.isChecked())shown=true;all.setText(shown?"全部关闭":"全部保留");};
         for(int i=0;i<switches.length;i++){String key=ConfigProvider.KEYS[ConfigProvider.MINE_FLAGS[i]];Switch s=visibleToggle(c,ConfigProvider.MINE_LABELS[i],key);switches[i]=s;s.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean(key,!on).apply();refresh.run();});}
         all.setOnClickListener(v->{boolean any=false;for(Switch s:switches)if(s.isChecked())any=true;SharedPreferences.Editor edit=prefs.edit();for(int index:ConfigProvider.MINE_FLAGS)edit.putBoolean(ConfigProvider.KEYS[index],any);edit.apply();for(Switch s:switches)s.setChecked(!any);refresh.run();});refresh.run();
@@ -103,35 +152,32 @@ public final class MainActivity extends Activity {
         default:return "首页 → 搜索栏下方 → 标签";
     }}
     private void description(LinearLayout c,String note,String path){
-        TextView v=text("",13,MUTED,false);v.setPadding(0,0,0,dp(10));
-        android.text.SpannableString body=new android.text.SpannableString(note+"  !");int end=body.length();
-        body.setSpan(new android.text.style.ReplacementSpan(){
-            @Override public int getSize(android.graphics.Paint paint,CharSequence value,int start,int end,android.graphics.Paint.FontMetricsInt fm){if(fm!=null){fm.top=Math.min(fm.top,-dp(19));fm.ascent=Math.min(fm.ascent,-dp(19));fm.descent=Math.max(fm.descent,dp(7));fm.bottom=Math.max(fm.bottom,dp(7));}return dp(34);}
-            @Override public void draw(android.graphics.Canvas canvas,CharSequence value,int start,int end,float x,int top,int y,int bottom,android.graphics.Paint source){
-                android.graphics.Paint paint=new android.graphics.Paint(source);paint.setAntiAlias(true);float cx=x+dp(15),cy=y+(source.ascent()+source.descent())/2f;
-                paint.setColor(ACCENT);canvas.drawCircle(cx,cy,dp(9),paint);paint.setColor(Color.WHITE);paint.setTextSize(dp(13));paint.setTextAlign(android.graphics.Paint.Align.CENTER);paint.setTypeface(Typeface.DEFAULT_BOLD);canvas.drawText("!",cx,cy-(paint.ascent()+paint.descent())/2f,paint);
-            }
-        },end-1,end,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        body.setSpan(new android.text.style.ClickableSpan(){
-            @Override public void onClick(View widget){showLocation(widget,path);}
-            @Override public void updateDrawState(android.text.TextPaint ds){ds.setColor(ACCENT);ds.setFakeBoldText(true);ds.setUnderlineText(false);}
-        },end-1,end,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        v.setText(body);v.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());v.setHighlightColor(Color.TRANSPARENT);c.addView(v);
+        TextView v=text("",13,MUTED,false);
+        android.text.SpannableString body=new android.text.SpannableString(note+"  ⓘ");
+        body.setSpan(new android.text.style.ForegroundColorSpan(ACCENT),body.length()-1,body.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        v.setText(body);pad(v,0,0,0,6);v.setGravity(Gravity.CENTER_VERTICAL);v.setMinHeight(dp(48));v.setContentDescription(note+" 查看功能位置");
+        selectable(v);v.setOnClickListener(view->showLocation(view,path));c.addView(v,full());
     }
     private void showLocation(View anchor,String path){
         if(locationPopup!=null)locationPopup.dismiss();
-        LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(dp(16),dp(12),dp(16),dp(14));box.setBackground(round(0xffe1f2ee,14));
+        LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(dp(16),dp(12),dp(16),dp(14));box.setBackground(round(0xfff1f6ff,14));
         TextView title=text("功能位置",13,ACCENT,true);box.addView(title);TextView route=text(path,15,INK,false);route.setPadding(0,dp(5),0,0);box.addView(route);
         PopupWindow popup=new PopupWindow(box,Math.min(dp(300),getResources().getDisplayMetrics().widthPixels-dp(32)),-2,true);
-        popup.setBackgroundDrawable(round(0xffe1f2ee,14));popup.setOutsideTouchable(true);popup.setElevation(dp(8));popup.setTouchInterceptor((view,event)->{if(event.getAction()==android.view.MotionEvent.ACTION_DOWN||event.getAction()==android.view.MotionEvent.ACTION_OUTSIDE)popup.dismiss();return true;});
+        popup.setBackgroundDrawable(round(0xfff1f6ff,14));popup.setOutsideTouchable(true);popup.setElevation(dp(8));popup.setTouchInterceptor((view,event)->{if(event.getAction()==android.view.MotionEvent.ACTION_DOWN||event.getAction()==android.view.MotionEvent.ACTION_OUTSIDE)popup.dismiss();return true;});
         popup.setOnDismissListener(()->{if(locationPopup==popup)locationPopup=null;});locationPopup=popup;popup.showAsDropDown(anchor,0,dp(2));
     }
-    private void link(LinearLayout c,String label,String url){Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setOnClickListener(v->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url))));c.addView(b);}
-    private void action(LinearLayout c,String label,boolean primary,Runnable run){TextView b=text(label,15,primary?Color.WHITE:ACCENT,true);b.setGravity(Gravity.CENTER);b.setPadding(dp(12),dp(13),dp(12),dp(13));b.setBackground(round(primary?ACCENT:0xffe1f2ee,12));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);c.addView(b,lp);b.setOnClickListener(v->{try{run.run();}catch(Exception | LinkageError error){AppErrors.show(this,label,error,null);}});}
-    private void section(LinearLayout c,String label){TextView t=text(label,15,ACCENT,true);t.setPadding(0,dp(7),0,dp(6));c.addView(t);}
-    private void groupHeading(String title,String subtitle){LinearLayout group=new LinearLayout(this);group.setOrientation(1);group.setPadding(dp(4),dp(20),dp(4),dp(10));LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);View marker=new View(this);marker.setBackground(round(ACCENT,3));line.addView(marker,new LinearLayout.LayoutParams(dp(5),dp(23)));TextView label=text(title,22,INK,true);label.setPadding(dp(10),0,0,0);line.addView(label);group.addView(line);TextView note=text(subtitle,13,MUTED,false);note.setPadding(dp(15),dp(5),0,0);group.addView(note);content.addView(group);}
-    private LinearLayout pageCard(String page){LinearLayout c=card();TextView title=text(page,18,ACCENT,true);title.setPadding(dp(10),dp(7),dp(10),dp(7));title.setBackground(round(0xffedf5f3,9));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(5);c.addView(title,p);if(!"系统工具".equals(page))moduleCards.add(c);return c;}
-    private void hero(LinearLayout c,String title,String subtitle){LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);ImageView icon=new ImageView(this);icon.setImageResource(getResources().getIdentifier("ic_launcher","drawable",getPackageName()));line.addView(icon,new LinearLayout.LayoutParams(dp(66),dp(66)));LinearLayout words=new LinearLayout(this);words.setOrientation(1);words.setPadding(dp(14),0,0,0);words.addView(text(title,23,INK,true));TextView sub=text(subtitle,13,MUTED,false);sub.setPadding(0,dp(4),0,0);words.addView(sub);line.addView(words,new LinearLayout.LayoutParams(0,-2,1));c.addView(line);}
+    private Button button(String label,boolean primary,Runnable run){
+        Button b=new Button(this);b.setText(label);b.setTextSize(15);b.setTextColor(primary?Color.WHITE:ACCENT);b.setAllCaps(false);
+        b.setTypeface(null,primary?Typeface.BOLD:Typeface.NORMAL);b.setSingleLine(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));
+        b.setGravity(primary?Gravity.CENTER:Gravity.START|Gravity.CENTER_VERTICAL);b.setStateListAnimator(null);b.setBackgroundTintList(null);
+        if(primary)b.setBackground(GlassUi.button(this,true));else{b.setBackgroundColor(Color.TRANSPARENT);selectable(b);}
+        pad(b,primary?16:2,5,primary?16:2,5);b.setOnClickListener(v->{try{run.run();}catch(Exception | LinkageError error){AppErrors.show(this,label,error,null);}});return b;
+    }
+    private void action(LinearLayout c,String label,boolean primary,Runnable run){c.addView(button(label,primary,run),full());}
+    private LinearLayout actionLine(LinearLayout c){LinearLayout line=new LinearLayout(this);if(narrow())line.setOrientation(LinearLayout.VERTICAL);c.addView(line,full());return line;}
+    private void lineButton(LinearLayout line,String label,boolean primary,Runnable run){Button b=button(label,primary,run);b.setGravity(Gravity.CENTER);line.addView(b,line.getOrientation()==LinearLayout.VERTICAL?full():share());}
+    private LinearLayout pageCard(String title){LinearLayout c=card();c.addView(text(title,14,ACCENT,true));moduleCards.add(c);return c;}
+    private void badge(LinearLayout c,String label){TextView t=text(label,12,ACCENT,true);t.setLetterSpacing(.04f);t.setBackground(GlassUi.pill(this));pad(t,10,3,10,3);c.addView(t,new LinearLayout.LayoutParams(-2,-2));}
     private void openMarket(){try{Intent i=getPackageManager().getLaunchIntentForPackage("com.xiaomi.market");if(i!=null)startActivity(i);else Toast.makeText(this,"未检测到小米应用商店",Toast.LENGTH_LONG).show();}catch(Exception e){AppErrors.show(this,"打开应用商店",e,null);}}
     private void openUrl(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){AppErrors.show(this,"打开网页",e,null);}}
     private void stopMarket(){if(rootState!=1||probingRoot){Toast.makeText(this,"请先在首页检查 Root 权限",Toast.LENGTH_LONG).show();return;}executeRoot(RootCommands.Operation.STOP_MARKET,(result,error)->{if(result!=null&&result.success())Toast.makeText(this,"已终止应用商店",Toast.LENGTH_LONG).show();else{rootState=-1;refreshPermissions();AppErrors.show(this,"终止应用商店",error,result==null?null:result.details(RootCommands.Operation.STOP_MARKET));}});}
@@ -145,9 +191,9 @@ public final class MainActivity extends Activity {
                 final int index=k, tab=ordered[k]-'0';
                 LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(52));
                 TextView grip=text("⠛",26,MUTED,true);grip.setGravity(Gravity.CENTER);grip.setContentDescription("长按拖动 "+ConfigProvider.HOME_LABELS[tab]);
-                row.addView(grip,new LinearLayout.LayoutParams(dp(42),dp(52)));
+                row.addView(grip,new LinearLayout.LayoutParams(dp(48),dp(52)));
                 TextView label=text(ConfigProvider.HOME_LABELS[tab],16,INK,false);label.setPadding(dp(10),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
-                Switch visible=new Switch(MainActivity.this);String key=ConfigProvider.KEYS[14+tab];visible.setContentDescription("显示 "+ConfigProvider.HOME_LABELS[tab]);visible.setChecked(!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));visible.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());row.addView(visible,new LinearLayout.LayoutParams(-2,-2));
+                Switch visible=new Switch(MainActivity.this);styleSwitch(visible);visible.setMinimumHeight(dp(48));visible.setMinimumWidth(dp(48));String key=ConfigProvider.KEYS[ConfigProvider.HOME_FIRST+tab];visible.setContentDescription("显示 "+ConfigProvider.HOME_LABELS[tab]);visible.setChecked(!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));visible.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());row.addView(visible,new LinearLayout.LayoutParams(-2,-2));
                 final float[] touchX={dp(21)};
                 grip.setOnTouchListener((v,event)->{if(event.getAction()==android.view.MotionEvent.ACTION_DOWN)touchX[0]=event.getX();return false;});
                 grip.setOnLongClickListener(v->row.startDragAndDrop(android.content.ClipData.newPlainText("tab",""),new View.DragShadowBuilder(label){
@@ -159,14 +205,14 @@ public final class MainActivity extends Activity {
                         size.set(width,height);touch.set(0,height/2);
                     }
                     @Override public void onDrawShadow(android.graphics.Canvas canvas){
-                        paint.setColor(0xffd9efeb);canvas.drawRoundRect(gap,0,width,height,dp(12),dp(12),paint);
+                        paint.setColor(0xffdce9ff);canvas.drawRoundRect(gap,0,width,height,dp(12),dp(12),paint);
                         paint.setColor(INK);canvas.drawText(label.getText().toString(),gap+dp(8),height/2f-(paint.ascent()+paint.descent())/2f,paint);
                     }
                 },index,0));
                 row.setOnDragListener((v,event)->{
                     switch(event.getAction()){
                         case android.view.DragEvent.ACTION_DRAG_STARTED:return event.getLocalState() instanceof Integer;
-                        case android.view.DragEvent.ACTION_DRAG_ENTERED:row.setBackgroundColor(0xffd9efeb);return true;
+                        case android.view.DragEvent.ACTION_DRAG_ENTERED:row.setBackgroundColor(0xffdce9ff);return true;
                         case android.view.DragEvent.ACTION_DRAG_EXITED:case android.view.DragEvent.ACTION_DRAG_ENDED:row.setBackgroundColor(Color.TRANSPARENT);return true;
                         case android.view.DragEvent.ACTION_DROP:
                             int from=(Integer)event.getLocalState();if(from==index)return true;
@@ -194,7 +240,7 @@ public final class MainActivity extends Activity {
             else AppErrors.show(this,restore?"恢复快应用框架":"卸载快应用框架",error,(result==null?"":result.details(op)+"\n")+"实际状态："+state.label);
         })).show();
     }
-    private void commandText(LinearLayout c,String value){TextView command=text(value,13,INK,false);command.setTypeface(Typeface.MONOSPACE);command.setTextIsSelectable(true);command.setPadding(dp(10),dp(10),dp(10),dp(10));command.setBackground(round(0xffedf5f3,8));c.addView(command,new LinearLayout.LayoutParams(-1,-2));}
+    private void commandText(LinearLayout c,String value){TextView command=text(value,13,INK,false);command.setTypeface(Typeface.MONOSPACE);command.setTextIsSelectable(true);command.setPadding(dp(10),dp(10),dp(10),dp(10));command.setBackground(round(0xffeaf0fa,8));c.addView(command,new LinearLayout.LayoutParams(-1,-2));}
     private String appVersion(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "unknown";}}
     private void checkUpdates(){
         if(checkingUpdate)return;checkingUpdate=true;
@@ -214,43 +260,144 @@ public final class MainActivity extends Activity {
             }catch(Exception e){runOnUiThread(()->{checkingUpdate=false;if(!isFinishing()&&!isDestroyed())AppErrors.show(this,"检查 GitHub 更新",e,e instanceof java.io.IOException&&e.getMessage()!=null&&e.getMessage().matches("GitHub HTTP \\d{3}")?e.getMessage():"请检查网络后重试，也可在关于页打开 Releases。");});}
         },"marketlite-release-check").start();
     }
-    private void show(int page){
+    private void show(int destination){
+        rememberScroll();if(destination==HELP&&page!=HELP){helpOrigin=page;offsets[2]=0;}
+        page=destination;render();
+    }
+    private void settings(int next,boolean top){rememberScroll();category=next;page=SETTINGS;if(top)offsets[scrollKey()]=0;render();}
+    private void goRoot(){rootExpanded=true;show(HOME);final ScrollView target=scroll;target.post(()->target.fullScroll(View.FOCUS_DOWN));}
+    @Override public void onBackPressed(){
+        if(page==HELP){show(helpOrigin);return;}
+        if(page!=HOME){show(HOME);return;}
+        super.onBackPressed();
+    }
+    private static final class ModernBack {
+        private android.window.OnBackInvokedCallback callback;
+        void sync(MainActivity activity){
+            if(activity.page!=HOME && callback==null){
+                callback=activity::onBackPressed;
+                activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,callback);
+            }else if(activity.page==HOME && callback!=null){
+                activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);callback=null;
+            }
+        }
+    }
+    private ModernBack modernBack;
+    private void render(){
+        if(Build.VERSION.SDK_INT>=33){if(modernBack==null)modernBack=new ModernBack();modernBack.sync(this);}
         if(locationPopup!=null)locationPopup.dismiss();
-        quickStatus=marketStatus=null;vectorStatus=rootStatus=moduleNotice=rootNotice=null;rootActions=null;moduleCards.clear();
-        LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(BG);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        if(Build.VERSION.SDK_INT>=30) root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
-        ScrollView scroll=new ScrollView(this);content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(22),dp(20),dp(20));scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);TextView title=text(new String[]{"商店轻享","配置","关于","快应用帮助"}[page],30,INK,true);title.setPadding(dp(4),0,0,dp(15));header.addView(title,new LinearLayout.LayoutParams(0,-2,1));if(page<2){TextView more=text("⋮",30,INK,true);more.setContentDescription("更多操作");more.setGravity(Gravity.CENTER);header.addView(more,new LinearLayout.LayoutParams(dp(48),dp(48)));more.setOnClickListener(v->menu(more));}content.addView(header);
-        if(page==0){
-            LinearLayout c=card();c.setBackground(round(0xffe1f2ee,20));hero(c,"应用商店适配","MarketLite · "+appVersion());
-            marketStatus=text("",16,INK,true);marketStatus.setPadding(0,dp(12),0,0);c.addView(marketStatus);
-            int count=0;for(int i:new int[]{0,1,2,3,6,7,10})if(prefs.getBoolean(ConfigProvider.KEYS[i],ConfigProvider.defaultValue(ConfigProvider.KEYS[i])))count++;
-            TextView summary=text("已开启 "+count+" 项广告去除设置",16,ACCENT,true);summary.setPadding(0,dp(18),0,dp(4));c.addView(summary);
-            c.addView(text("配置保存后自动刷新 · 部分内容需重新进入页面",13,MUTED,false));
-            action(c,"去广告设置",true,()->show(1));action(c,"打开应用商店",false,this::openMarket);
-            heading("权限检查");c=card();functionHeader(c,"Vector · 必需",null);vectorStatus=text("正在检查模块连接…",14,MUTED,false);c.addView(vectorStatus);action(c,"打开 Vector 授权模块",false,()->openManager(VECTOR));action(c,"验证模块连接（打开商店）",false,()->{permissions.edit().remove(ConfigProvider.MARKET_SEEN).apply();openMarket();});
-            heading("可选系统工具");c=card();functionHeader(c,"KernelSU · Root 权限",null);rootStatus=text("尚未验证 Root",14,MUTED,false);c.addView(rootStatus);action(c,"打开 KernelSU 授权 Root",false,()->openManager(KERNELSU));action(c,"检查 Root 权限",false,()->checkRoot(true));action(c,"查看权限授权说明",false,this::permissionGuide);
-            heading("设备信息");c=card();row(c,"当前设备",Build.MODEL+" · Android "+Build.VERSION.RELEASE);row(c,"模块作用域","仅小米应用商店 · 请在 Vector 中确认启用");
+        marketStatus=marketVersion=vectorStatus=rootStatus=moduleNotice=rootNotice=quickStatus=null;rootActions=null;moduleCards.clear();
+        LinearLayout root=column();root.setGravity(Gravity.CENTER_HORIZONTAL);root.setBackground(GlassUi.backdrop(this));
+        getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        if(Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());v.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});
+        }else{getWindow().setStatusBarColor(0xffe6effb);getWindow().setNavigationBarColor(0xffe6effb);}
+        scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);scroll.setFillViewport(true);
+        content=column();pad(content,20,18,20,6);scroll.addView(content);int width=getResources().getConfiguration().screenWidthDp>=680?dp(640):-1;
+        root.addView(scroll,new LinearLayout.LayoutParams(width,0,1));
+        switch(page){case SETTINGS:settingsPage();break;case ABOUT:aboutPage();break;case HELP:recoveryPage();break;default:homePage();}
+        dock(root);setContentView(root);root.requestApplyInsets();refreshPermissions();refreshQuickStatus();
+        final ScrollView target=scroll;final int y=offsets[scrollKey()];if(y>0)target.post(()->target.scrollTo(0,y));
+    }
+    private void header(String eyebrow,String title,String subtitle,boolean menuVisible){
+        LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);pad(line,2,0,0,12);
+        LinearLayout words=column();TextView over=text(eyebrow,12,ACCENT,true);over.setLetterSpacing(.13f);words.addView(over);
+        TextView main=text(title,30,INK,true);pad(main,0,2,0,2);words.addView(main);words.addView(text(subtitle,14,MUTED,false));line.addView(words,share());
+        if(menuVisible){Button more=button("⋮",false,()->{});more.setTextSize(24);more.setGravity(Gravity.CENTER);more.setContentDescription("更多操作");more.setOnClickListener(v->menu(v));line.addView(more,new LinearLayout.LayoutParams(dp(48),-2));}
+        content.addView(line,full());
+    }
+    private void dock(LinearLayout root){
+        LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER);bar.setBackground(GlassUi.dock(this));bar.setElevation(dp(5));pad(bar,5,4,5,4);
+        String[] labels={"首页","配置","关于"};int active=page==HELP?helpOrigin:page;
+        for(int i=0;i<labels.length;i++){
+            final int index=i;boolean selected=i==active;LinearLayout tab=new LinearLayout(this);tab.setGravity(Gravity.CENTER);
+            if(narrow())tab.setOrientation(LinearLayout.VERTICAL);pad(tab,2,4,2,4);tab.setMinimumHeight(dp(48));tab.setSelected(selected);
+            if(selected)tab.setBackground(GlassUi.pill(this));selectable(tab);
+            ImageView icon=new ImageView(this);icon.setImageDrawable(GlassUi.icon(this,i,selected));icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            tab.addView(icon,new LinearLayout.LayoutParams(dp(21),dp(21)));TextView label=text(labels[i],14,selected?ACCENT:MUTED,selected);if(!narrow())pad(label,6,0,0,0);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);tab.addView(label);tab.setContentDescription(labels[i]);
+            tab.setOnClickListener(v->{if(index==page)scroll.smoothScrollTo(0,0);else show(index);});bar.addView(tab,share());
         }
-        if(page==1){
-            moduleNotice=text("尚未验证商店模块连接，配置暂不可用。",14,ACCENT,true);moduleNotice.setPadding(dp(12),dp(12),dp(12),dp(12));moduleNotice.setBackground(round(0xffe1f2ee,12));moduleNotice.setOnClickListener(v->show(0));content.addView(moduleNotice);
-            groupHeading("去广告","开启开关即可去除对应页面中的广告与推荐");
-            LinearLayout c=pageCard("开屏");toggle(c,"去除开屏广告","包括切回前台的开屏展示。","splash");
-            c=pageCard("应用详情");toggle(c,"去除详情页广告与推荐","控制详情页广告、横幅、视频及推荐。","detail");
-            c=pageCard("搜索");toggle(c,"去除搜索结果广告","隐藏顶部广告容器。","search_ad");toggle(c,"去除搜索引导推荐（实验）","隐藏首页和搜索页的搜索框推广词；搜索引导页仅保留搜索历史，不改输入的关键词。","search_history_only");
-            c=pageCard("下载管理");toggle(c,"去除下载页推荐（实验）","仅处理已识别的下载推荐展示模型。","download");
-            c=pageCard("我的");toggle(c,"去除升级页推荐","仅处理应用升级的推荐分组。","update");toggle(c,"去除底部推荐","隐藏我的页面广告容器。","mine_recommend");
-            groupHeading("功能开关","按照所在页面管理入口与展示方式");
-            c=pageCard("首页");toggle(c,"去除种果树","隐藏首页活动入口。","orchard");c=functionBlock(c);functionHeader(c,"标签管理（实验）",null);c=functionBlock(c);c.setPadding(dp(12),0,0,0);c.addView(text("排序与显示",14,MUTED,true));description(c,"长按拖动排序，开关控制显示。","首页 → 搜索栏下方 → 标签栏");orderEditor(c);TextView label=text("默认进入标签",14,MUTED,true);label.setPadding(0,dp(12),0,dp(5));c.addView(label);description(c,"选择打开商店时优先进入的标签。","首页 → 搜索栏下方 → 默认标签");Spinner spinner=new Spinner(this);String[] options=new String[ConfigProvider.HOME_LABELS.length+1];options[0]="商店默认";System.arraycopy(ConfigProvider.HOME_LABELS,0,options,1,ConfigProvider.HOME_LABELS.length);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options);spinner.setAdapter(adapter);spinner.setSelection(Math.min(options.length-1,Math.max(0,prefs.getInt("home_start",0))));spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> parent,View v,int position,long id){prefs.edit().putInt("home_start",position).apply();}public void onNothingSelected(android.widget.AdapterView<?> parent){}});c.addView(spinner);
-            c=pageCard("搜索");toggle(c,"去除到底啦","隐藏搜索引导页底部提示，默认保留。","search_end");
-            c=pageCard("应用详情");toggle(c,"去除精选按钮","仅隐藏精选标签，保留详情和评论内容。","featured");
-            c=pageCard("底部导航");toggle(c,"去除短剧","隐藏短剧入口。","short_drama");toggle(c,"去除小游戏","隐藏小游戏入口。","mini_games");toggle(c,"去除游戏","隐藏普通游戏入口，默认保留。","games");
-            c=pageCard("我的");mineShortcuts(functionBlock(c));LinearLayout status=functionBlock(c);functionHeader(status,"安全状态",null);toggle(status,"精简应用安全检测显示","去掉重复圆形图案；保留检测结果、风险提示与处理入口。","mine_security_compact");
-            c=pageCard("系统工具");c=functionBlock(c);functionHeader(c,"快应用框架",null);description(c,"需要 KernelSU 授权；仅卸载主用户的组件，可恢复。","系统应用 → 快应用框架");quickStatus=text("当前状态：检查中",15,ACCENT,true);quickStatus.setPadding(0,0,0,dp(8));c.addView(quickStatus);refreshQuickStatus();action(c,"刷新状态",false,this::refreshQuickStatus);action(c,"查看命令与恢复方法",false,()->show(3));rootNotice=text("Root 未验证：请在首页检查。",13,ACCENT,true);rootNotice.setPadding(0,dp(8),0,dp(4));rootNotice.setOnClickListener(v->show(0));c.addView(rootNotice);rootActions=functionBlock(c);action(rootActions,"卸载快应用框架",false,()->quickAction(false));action(rootActions,"恢复快应用框架",false,()->quickAction(true));
-            TextView hint=text("配置自动保存并刷新；部分内容需再次进入对应页面。",13,MUTED,false);hint.setPadding(dp(6),dp(8),dp(6),dp(8));content.addView(hint);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(getResources().getConfiguration().screenWidthDp>=550?dp(430):-1,-2);lp.setMargins(dp(20),dp(4),dp(20),dp(10));root.addView(bar,lp);
+    }
+    private void homePage(){
+        header("MARKETLITE  /  首页","商店轻享","管理小米应用商店的广告与界面。",true);
+        LinearLayout c=card(true);badge(c,"商店适配");marketStatus=text("正在读取适配状态",24,INK,true);pad(marketStatus,0,8,0,2);c.addView(marketStatus);
+        marketVersion=text("",14,MUTED,false);c.addView(marketVersion);
+        int count=0;for(int i:new int[]{ConfigProvider.SPLASH,ConfigProvider.DETAIL,ConfigProvider.DOWNLOAD,ConfigProvider.UPDATE,ConfigProvider.SEARCH_AD,ConfigProvider.SEARCH_HISTORY_ONLY,ConfigProvider.MINE_RECOMMEND}){
+            String key=ConfigProvider.KEYS[i];if(prefs.getBoolean(key,ConfigProvider.defaultValue(key)))count++;
         }
-        if(page==2){LinearLayout c=card();hero(c,"商店轻享","MarketLite · "+appVersion());TextView intro=text("小米应用商店的界面自定义模块。",15,MUTED,false);intro.setPadding(0,dp(16),0,dp(4));c.addView(intro);row(c,"开发说明","由 ChatGPT 编写，与用户共同实机测试。不同应用商店版本可能仅支持部分功能。");heading("卸载与恢复");c=card();row(c,"可恢复的界面设置","停用 Vector 中的模块或卸载商店轻享，再强行停止并重新打开商店，可恢复原有显示。所有配置仅保存在本应用中；卸载后配置记录会清除。");row(c,"不会随卸载自动恢复","快应用框架的主用户卸载属于独立系统操作，卸载本应用不会重新安装框架。请先恢复快应用，或使用恢复命令。卸载本应用也不会取消手机 Root。");action(c,"查看快应用恢复说明",false,()->show(3));heading("开源信息");c=card();row(c,"开源许可","GPL-3.0-or-later · 免费");action(c,"查看许可证",false,()->openUrl("https://www.gnu.org/licenses/gpl-3.0.html"));heading("项目与致谢");c=card();row(c,"MarketLite","项目源码、安装包及恢复文档已在 GitHub 免费公开。");action(c,"打开 GitHub 项目",false,()->openUrl(PROJECT_URL));action(c,"GitHub Releases",false,()->openUrl(GithubUpdates.RELEASES));action(c,"检查更新",false,this::checkUpdates);action(c,"查看参考项目",false,()->openUrl("https://github.com/callng/NewFuckMarketAds"));}
-        if(page==3){LinearLayout c=card();row(c,"适用范围","仅对 Android 主用户 0 的系统预装快应用框架操作，包名 com.miui.hybrid；不删除系统分区。若本机没有该预装包，请勿强刷其他机型组件。");row(c,"卸载命令","点击卸载并确认后执行：");commandText(c,"su -c \""+RootCommands.Operation.UNINSTALL_QUICK.command+"\"");row(c,"恢复命令","点击恢复并确认后执行：");commandText(c,"su -c \""+RootCommands.Operation.RESTORE_QUICK.command+"\"");row(c,"本应用无法打开时","先停用 Vector 模块，再重新打开商店。若快应用框架此前已卸载，可通过已授权的 ADB 检查并恢复：");commandText(c,"adb shell pm list packages -u --user 0 com.miui.hybrid\nadb shell cmd package install-existing --user 0 com.miui.hybrid");row(c,"恢复注意事项","若 ADB 提示权限不足，请在已授权的 Root 终端执行上方恢复命令。恢复要求官方系统仍包含原始组件；命令失败时保留错误信息，不尝试刷写分区。恢复后刷新状态。卸载本应用不会自动恢复快应用框架。");action(c,"GitHub 恢复文档",false,()->openUrl(PROJECT_URL+"/blob/main/docs/quick-app-recovery.md"));action(c,"返回配置",true,()->show(1));}
-        LinearLayout nav=new LinearLayout(this);nav.setGravity(Gravity.CENTER);nav.setPadding(dp(10),dp(8),dp(10),dp(8));nav.setBackgroundColor(Color.WHITE);String[] labels={"首页","配置","关于"};for(int i=0;i<3;i++){final int n=i;TextView v=text(labels[i],15,i==page?ACCENT:MUTED,i==page);v.setGravity(Gravity.CENTER);v.setPadding(0,dp(13),0,dp(13));if(i==page)v.setBackground(round(0xffd9efeb,22));v.setOnClickListener(w->show(n));nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));}root.addView(nav);setContentView(root);refreshPermissions();
+        TextView summary=text("已开启 "+count+" / 7 项去广告设置",14,ACCENT,true);pad(summary,0,8,0,10);c.addView(summary);
+        LinearLayout actions=actionLine(c);lineButton(actions,"去广告设置",true,()->settings(ADS,true));lineButton(actions,"打开应用商店",false,this::openMarket);
+        c=card();c.addView(text("Vector 连接",18,INK,true));vectorStatus=text("",14,MUTED,false);pad(vectorStatus,0,4,0,2);c.addView(vectorStatus);
+        c.addView(text("作用域：仅小米应用商店",13,MUTED,false));
+        LinearLayout vector=actionLine(c);lineButton(vector,"打开 Vector",false,()->openManager(VECTOR));lineButton(vector,"验证连接",false,()->{permissions.edit().remove(ConfigProvider.MARKET_SEEN).apply();openMarket();});
+        c=card();LinearLayout expanded=column();Button disclosure=button("",false,()->{});disclosure.setTextSize(16);disclosure.setTextColor(INK);disclosure.setTypeface(null,Typeface.BOLD);c.addView(disclosure,full());c.addView(expanded,full());
+        Runnable fold=()->{disclosure.setText(rootExpanded?"可选 Root 工具   −":"可选 Root 工具   ＋");disclosure.setContentDescription((rootExpanded?"收起":"展开")+"可选 Root 工具");expanded.setVisibility(rootExpanded?View.VISIBLE:View.GONE);};
+        disclosure.setOnClickListener(v->{rootExpanded=!rootExpanded;fold.run();});fold.run();rootStatus=text("",14,MUTED,false);expanded.addView(rootStatus);
+        LinearLayout checks=actionLine(expanded);lineButton(checks,"打开 KernelSU",false,()->openManager(KERNELSU));lineButton(checks,"检查 Root",false,()->checkRoot(true));
+        divider(expanded);action(expanded,"权限授权说明",false,this::permissionGuide);action(expanded,"管理快应用框架",false,()->settings(TOOLS,true));
+    }
+    private void settingsPage(){
+        header("MARKETLITE  /  配置","模块配置","设置自动保存；重新进入商店页面即可刷新。",true);
+        LinearLayout tabs=new LinearLayout(this);tabs.setBackground(GlassUi.panel(this,false));pad(tabs,4,4,4,4);
+        for(int i=0;i<CATEGORIES.length;i++){
+            final int index=i;boolean selected=i==category;Button tab=button(CATEGORIES[i],false,()->{if(category!=index)settings(index,false);});
+            tab.setGravity(Gravity.CENTER);tab.setSelected(selected);tab.setTextColor(selected?ACCENT:MUTED);if(selected){tab.setTypeface(null,Typeface.BOLD);tab.setBackground(GlassUi.pill(this));}
+            tabs.addView(tab,share());
+        }
+        LinearLayout.LayoutParams lp=full();lp.bottomMargin=dp(12);content.addView(tabs,lp);
+        if(category!=TOOLS){moduleNotice=text("",14,ACCENT,true);moduleNotice.setMinimumHeight(dp(48));pad(moduleNotice,4,5,4,8);selectable(moduleNotice);moduleNotice.setOnClickListener(v->show(HOME));content.addView(moduleNotice,full());}
+        if(category==ADS)adSettings();else if(category==INTERFACE)interfaceSettings();else toolSettings();
+    }
+    private void adSettings(){
+        LinearLayout c=pageCard("开屏与详情");toggle(c,"去除开屏广告","包括切回前台时的开屏展示。","splash");divider(c);toggle(c,"去除详情页广告与推荐","包括广告、横幅、视频与推荐。","detail");
+        c=pageCard("搜索");toggle(c,"去除搜索结果广告","隐藏结果页顶部广告。","search_ad");divider(c);toggle(c,"去除搜索引导推荐（实验）","隐藏搜索框推广词，引导页仅保留搜索历史，不改输入的关键词。","search_history_only");
+        c=pageCard("下载与我的");toggle(c,"去除下载页推荐（实验）","仅处理已识别的下载推荐。","download");divider(c);toggle(c,"去除升级页推荐","仅处理应用升级的推荐分组。","update");divider(c);toggle(c,"去除底部推荐","隐藏「我的」页面底部广告。","mine_recommend");
+    }
+    private void interfaceSettings(){
+        String[] names={"首页与标签","搜索与详情","底部导航","我的页面"};String[] notes={"种果树、排序、默认标签","底部提示与精选按钮","短剧、小游戏与游戏","快捷入口与安全检测"};
+        for(int i=0;i<names.length;i++){
+            final int index=i;boolean open=interfaceGroup==i;LinearLayout c=card();Button title=button(names[i]+(open?"   −":"   ＋"),false,()->{int relativeTop=c.getTop()-scroll.getScrollY();interfaceGroup=interfaceGroup==index?-1:index;offsets[scrollKey()]=0;render();View anchor=content.findViewWithTag("group:"+index);ScrollView target=scroll;if(anchor!=null)target.post(()->target.scrollTo(0,Math.max(0,anchor.getTop()-Math.max(dp(4),relativeTop))));});
+            c.setTag("group:"+index);title.setTextColor(INK);title.setTextSize(17);title.setTypeface(null,Typeface.BOLD);title.setContentDescription((open?"收起":"展开")+names[i]);c.addView(title,full());
+            if(!open){c.addView(text(notes[i],13,MUTED,false));continue;}
+            LinearLayout body=column();c.addView(body,full());moduleCards.add(body);divider(body);
+            switch(i){
+                case 0:toggle(body,"去除种果树","隐藏首页活动入口。","orchard");tabSettings(body);break;
+                case 1:toggle(body,"去除到底啦","隐藏搜索引导页底部提示，默认保留。","search_end");toggle(body,"去除精选按钮","仅隐藏精选标签，保留详情和评论。","featured");break;
+                case 2:toggle(body,"去除短剧","隐藏短剧入口。","short_drama");toggle(body,"去除小游戏","隐藏小游戏入口。","mini_games");toggle(body,"去除游戏","隐藏普通游戏入口，默认保留。","games");break;
+                default:mineShortcuts(body);divider(body);toggle(body,"精简应用安全检测显示","去掉重复圆形图案，保留检测结果、风险提示与处理入口。","mine_security_compact");break;
+            }
+        }
+    }
+    private void tabSettings(LinearLayout c){
+        divider(c);functionHeader(c,"标签管理（实验）",null);description(c,"长按手柄拖动排序，开关控制显示。","首页 → 搜索栏下方 → 标签栏");orderEditor(c);
+        functionHeader(c,"默认进入标签",null);description(c,"选择打开商店时优先进入的标签。","首页 → 搜索栏下方 → 默认标签");
+        Spinner spinner=new Spinner(this);spinner.setMinimumHeight(dp(48));spinner.setContentDescription("默认进入标签");String[] options=new String[ConfigProvider.HOME_LABELS.length+1];options[0]="商店默认";System.arraycopy(ConfigProvider.HOME_LABELS,0,options,1,ConfigProvider.HOME_LABELS.length);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options);spinner.setAdapter(adapter);spinner.setSelection(Math.min(options.length-1,Math.max(0,prefs.getInt("home_start",0))));
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> parent,View v,int position,long id){if(spinner.isEnabled()&&position!=prefs.getInt("home_start",0))prefs.edit().putInt("home_start",position).apply();}public void onNothingSelected(AdapterView<?> parent){}});c.addView(spinner,full());
+    }
+    private void toolSettings(){
+        LinearLayout c=card();c.addView(text("快应用框架",19,INK,true));description(c,"独立的系统操作，仅对主用户生效。需要 Root 授权。","系统应用 → 快应用框架");quickStatus=text("",15,ACCENT,true);c.addView(quickStatus);
+        action(c,"刷新状态",false,this::refreshQuickStatus);divider(c);rootNotice=text("",14,ACCENT,true);rootNotice.setGravity(Gravity.CENTER_VERTICAL);rootNotice.setMinimumHeight(dp(48));selectable(rootNotice);rootNotice.setOnClickListener(v->goRoot());c.addView(rootNotice,full());
+        rootActions=column();c.addView(rootActions,full());action(rootActions,"卸载快应用框架",false,()->quickAction(false));action(rootActions,"恢复快应用框架",false,()->quickAction(true));
+        c=card();row(c,"命令与恢复","卸载本应用不会自动恢复快应用框架。请保留恢复方法。");action(c,"查看命令与恢复方法",false,()->show(HELP));
+    }
+    private void aboutPage(){
+        header("MARKETLITE  /  关于","关于商店轻享","版本、开源信息与恢复指南。",false);
+        LinearLayout c=card(true);LinearLayout identity=new LinearLayout(this);identity.setGravity(Gravity.CENTER_VERTICAL);ImageView icon=new ImageView(this);icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));identity.addView(icon,new LinearLayout.LayoutParams(dp(56),dp(56)));
+        LinearLayout words=column();pad(words,14,0,0,0);words.addView(text("MarketLite",24,INK,true));words.addView(text("版本 "+appVersion()+"  ·  GPL-3.0-or-later",13,MUTED,false));identity.addView(words,share());c.addView(identity,full());
+        TextView intro=text("小米应用商店的界面自定义模块。由 ChatGPT 编写，与用户共同实机测试；可用功能取决于商店版本。",14,MUTED,false);pad(intro,0,12,0,0);c.addView(intro);
+        c=card();c.addView(text("项目与更新",17,INK,true));action(c,"检查更新",false,this::checkUpdates);divider(c);action(c,"打开 GitHub 项目",false,()->openUrl(PROJECT_URL));action(c,"GitHub Releases",false,()->openUrl(GithubUpdates.RELEASES));action(c,"查看许可证（免费）",false,()->openUrl("https://www.gnu.org/licenses/gpl-3.0.html"));action(c,"查看参考项目",false,()->openUrl("https://github.com/callng/NewFuckMarketAds"));
+        heading("卸载与恢复");c=card();row(c,"恢复商店界面","停用 Vector 模块或卸载商店轻享，再强行停止并重新打开商店。配置仅保存在本应用中，卸载会清除记录。");row(c,"快应用框架需单独恢复","请先恢复快应用框架，或使用恢复命令。卸载本应用既不会重新安装框架，也不会取消手机 Root。");action(c,"查看快应用恢复说明",false,()->show(HELP));
+        c=card();row(c,"运行环境",Build.MODEL+"  ·  Android "+Build.VERSION.RELEASE);c.addView(text("模块作用域：仅小米应用商店",13,MUTED,false));
+    }
+    private void recoveryPage(){
+        header("MARKETLITE  /  帮助","快应用恢复指南","适用于系统预装的快应用框架。",false);
+        LinearLayout c=card();row(c,"适用范围","仅对 Android 主用户 0 的系统预装快应用框架操作，包名 com.miui.hybrid；不删除系统分区。若本机没有该预装包，请勿强刷其他机型组件。");row(c,"卸载命令","点击卸载并确认后执行：");commandText(c,"su -c \""+RootCommands.Operation.UNINSTALL_QUICK.command+"\"");row(c,"恢复命令","点击恢复并确认后执行：");commandText(c,"su -c \""+RootCommands.Operation.RESTORE_QUICK.command+"\"");row(c,"本应用无法打开时","先停用 Vector 模块，再重新打开商店。若快应用框架此前已卸载，可通过已授权的 ADB 检查并恢复：");commandText(c,"adb shell pm list packages -u --user 0 com.miui.hybrid\nadb shell cmd package install-existing --user 0 com.miui.hybrid");row(c,"恢复注意事项","若 ADB 提示权限不足，请在已授权的 Root 终端执行上方恢复命令。恢复要求官方系统仍包含原始组件；命令失败时保留错误信息，不尝试刷写分区。恢复后刷新状态。卸载本应用不会自动恢复快应用框架。");action(c,"GitHub 恢复文档",false,()->openUrl(PROJECT_URL+"/blob/main/docs/quick-app-recovery.md"));
+        action(c,helpOrigin==ABOUT?"返回关于":"返回配置",true,()->show(helpOrigin));
     }
 }
+

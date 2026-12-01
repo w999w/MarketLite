@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="150" android:viewportHeight="150">
+    <!-- The central 100 of 150 units map to the nominal 72dp adaptive mask. -->
+    <group android:translateX="25" android:translateY="25">
+        <path android:fillColor="@color/marketlite_icon_blue"
+            android:pathData="M27 45 L37 45 L37 66 L47 66 L47 75 L31 75 Q27 75 27 71 Z" />
+        <path android:fillColor="@color/marketlite_icon_green"
+            android:pathData="M47 66 L63 66 L63 45 L73 45 L73 71 Q73 75 69 75 L47 75 Z" />
+        <path android:fillColor="@color/marketlite_icon_coral"
+            android:pathData="M29 28 Q30 25 34 25 L45 25 L41 45 Q40 51 33 51 L29 51 Q22 51 22 45 Z" />
+        <path android:fillColor="@color/marketlite_icon_yellow"
+            android:pathData="M45 25 L59 25 L60 45 Q60 51 53 51 L48 51 Q41 51 41 45 Z" />
+        <path android:fillColor="@color/marketlite_icon_blue"
+            android:pathData="M59 25 L68 25 Q71 25 72 29 L78 44 Q79 51 72 51 L67 51 Q60 51 60 45 Z" />
+    </group>
+</vector>

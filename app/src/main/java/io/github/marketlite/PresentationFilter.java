@@ -32,7 +32,7 @@ final class PresentationFilter {
     // MIUX4 只对原本 VISIBLE 的导航项取得可见性控制；两次扫描间可能发生视图复用。
     private final java.util.Set<View> miuxHidden=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
     private final java.util.Map<View,Integer> miuxRowShields=new java.util.WeakHashMap<>();
-    private final java.util.Map<View,MiuxPair> miuxPairs=new java.util.IdentityHashMap<>();
+    private final java.util.Map<View,MiuxCapsule> miuxCapsules=new java.util.IdentityHashMap<>();
     private final java.util.Set<View> miuxWanted=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static final android.util.SparseArray<String> RESOURCE_NAMES=new android.util.SparseArray<>();
     // 仅改变两个非编辑轮播标签的绘制文本。点击时商店仍可读取自己绑定的原词。
@@ -72,8 +72,8 @@ final class PresentationFilter {
         return scannedRoot!=null&&v.isAttachedToWindow()&&(!within(v,scannedRoot)||miuxWanted.contains(v));
     }
     private void releaseMiuxTabs(View scannedRoot){
-        if(!miuxPairs.isEmpty())for(MiuxPair pair:new ArrayList<>(miuxPairs.values())){
-            if(scannedRoot==null||!pair.row.isAttachedToWindow()||(within(pair.row,scannedRoot)&&!miuxWanted.contains(pair.home)))pair.close();
+        if(!miuxCapsules.isEmpty())for(MiuxCapsule c:new ArrayList<>(miuxCapsules.values())){
+            if(scannedRoot==null||!c.row.isAttachedToWindow()||(within(c.row,scannedRoot)&&!miuxWanted.contains(c.overlay)))c.close();
         }
         java.util.Iterator<View> it=miuxHidden.iterator();
         while(it.hasNext()){
@@ -350,45 +350,86 @@ final class PresentationFilter {
         void move(int left){int base=base();if(view.getLeft()!=left)view.offsetLeftAndRight(left-view.getLeft());original=base;applied=left;owned=base!=left;}
         void restore(){if(owned&&view.getLeft()==applied)view.offsetLeftAndRight(original-applied);owned=false;}
     }
-    private final class MiuxPair implements android.view.ViewTreeObserver.OnPreDrawListener,View.OnAttachStateChangeListener {
-        final ViewGroup row;final View home,mine,overlay;final PhysicalX h,m,o;
+    // 改的是原生玻璃容器本身的边界，不裁剪、不替换 Drawable，也不变更测量约束。
+    private static final class PhysicalWidth {
+        final View view;int left,right,appliedLeft,appliedRight;boolean owned;
+        PhysicalWidth(View v){view=v;}
+        void capture(){if(!owned||view.getLeft()!=appliedLeft||view.getRight()!=appliedRight){left=view.getLeft();right=view.getRight();owned=false;}}
+        void bounds(int l,int r){if(view.getLeft()!=l)view.offsetLeftAndRight(l-view.getLeft());if(view.getRight()!=r)view.setRight(r);}
+        void fit(int l,int width){int r=l+width;bounds(l,r);appliedLeft=l;appliedRight=r;owned=l!=left||r!=right;}
+        void restore(){if(owned&&view.getLeft()==appliedLeft&&view.getRight()==appliedRight)bounds(left,right);owned=false;}
+    }
+    private final class MiuxCapsule implements android.view.ViewTreeObserver.OnPreDrawListener,View.OnAttachStateChangeListener {
+        final ViewGroup frame,row;final View overlay;final PhysicalWidth plate,line;
+        final PhysicalX o;final PhysicalX[] slots=new PhysicalX[5];final int[] shown=new int[5];
+        final float[] nativeCenter=new float[5],compactCenter=new float[5];
         android.view.ViewTreeObserver observer;
-        MiuxPair(ViewGroup row,View home,View mine,View overlay){this.row=row;this.home=home;this.mine=mine;this.overlay=overlay;h=new PhysicalX(home);m=new PhysicalX(mine);o=new PhysicalX(overlay);}
+        MiuxCapsule(ViewGroup frame,ViewGroup row,View overlay){
+            this.frame=frame;this.row=row;this.overlay=overlay;plate=new PhysicalWidth(frame);line=new PhysicalWidth(row);o=new PhysicalX(overlay);
+            for(int i=0;i<5;i++)slots[i]=new PhysicalX(row.getChildAt(i));
+        }
+        boolean matches(ViewGroup f,View v){if(f!=frame||overlay!=v||row.getChildCount()!=5)return false;for(int i=0;i<5;i++)if(row.getChildAt(i)!=slots[i].view)return false;return true;}
         void start(){row.addOnAttachStateChangeListener(this);observer=row.getViewTreeObserver();observer.addOnPreDrawListener(this);}
-        void reset(){h.restore();m.restore();o.restore();}
-        void close(){miuxPairs.remove(row);row.removeOnAttachStateChangeListener(this);if(observer!=null&&observer.isAlive())observer.removeOnPreDrawListener(this);reset();if(row.isAttachedToWindow())row.requestLayout();}
+        boolean ownsOverlayAlpha;float hostOverlayAlpha;
+        void maskHiddenSelection(boolean hide){
+            float alpha=overlay.getAlpha();
+            if(hide&&alpha!=0f){hostOverlayAlpha=alpha;ownsOverlayAlpha=true;overlay.setAlpha(0f);}
+            else if(!hide&&ownsOverlayAlpha){if(alpha==0f)overlay.setAlpha(hostOverlayAlpha);ownsOverlayAlpha=false;}
+        }
+        void reset(){plate.restore();line.restore();for(PhysicalX slot:slots)slot.restore();o.restore();maskHiddenSelection(false);}
+        void close(){
+            miuxCapsules.remove(row);row.removeOnAttachStateChangeListener(this);
+            if(observer!=null&&observer.isAlive())observer.removeOnPreDrawListener(this);
+            reset();if(row.isAttachedToWindow())row.requestLayout(); // 仅退出时请宿主重排一次，包括自行变更过的选中浮层。
+        }
         @Override public void onViewAttachedToWindow(View v){}
         @Override public void onViewDetachedFromWindow(View v){close();}
-        @Override public boolean onPreDraw(){if(miuxPairs.get(row)==this)try{align();}catch(Exception | LinkageError e){layoutFailure(e);}return true;}
+        @Override public boolean onPreDraw(){if(miuxCapsules.get(row)==this)try{align();}catch(Exception | LinkageError e){layoutFailure(e);}return true;}
         void align(){
-            if(layoutFault||!flags[ConfigProvider.SHORT_DRAMA]||!flags[ConfigProvider.GAMES]||!flags[ConfigProvider.MINI_GAMES]
-                    ||row.getParent()!=overlay.getParent()||home.getParent()!=row||mine.getParent()!=row||row.getChildCount()!=5
-                    ||home.getVisibility()!=View.VISIBLE||mine.getVisibility()!=View.VISIBLE){reset();return;}
-            for(int i=0;i<row.getChildCount();i++){View v=row.getChildAt(i);if(v!=home&&v!=mine&&v.getVisibility()!=View.INVISIBLE){reset();return;}}
-            int hw=home.getWidth(),mw=mine.getWidth(),ow=overlay.getWidth(),rw=row.getWidth();
-            int gap=Math.round(8*row.getResources().getDisplayMetrics().density);
-            if(hw<=0||mw<=0||ow<=0||rw<hw+mw+gap||Math.abs(ow-hw)>Math.max(4,hw/8)||Math.abs(ow-mw)>Math.max(4,mw/8)){reset();return;}
-            float oldH=h.base()+hw*.5f,oldM=m.base()+mw*.5f;
-            if(Math.abs(oldM-oldH)<(hw+mw)*.5f){reset();return;}
-            int first=(rw-hw-mw-gap)/2;
-            int hl=oldH<oldM?first:first+mw+gap,ml=oldH<oldM?first+hw+gap:first;
-            h.move(hl);m.move(ml);
-            float newH=hl+hw*.5f,newM=ml+mw*.5f;
-            // OverlayView 是按钮大小的同级浮层。宿主可能按旧槽位，也可能按按钮真实的新坐标布局。
-            float origin=row.getX()-row.getScrollX();
-            float raw=o.base()+ow*.5f-origin,tx=overlay.getTranslationX();
-            boolean oneSelected=home.isSelected()!=mine.isSelected();
-            float selected=home.isSelected()?newH:newM,oldSelected=home.isSelected()?oldH:oldM;
-            float span=(newM-newH)/(oldM-oldH),center;
-            if(oneSelected){
-                // 选中标记与浮层 layout 可能不同帧更新；不沿用上一项的端点。
-                center=selected;
-                if(Math.abs(raw-oldSelected)<=2)center+=tx*span;
-                else if(Math.abs(raw-selected)<=2)center+=tx;
-            }else if(Math.abs(raw-newH)<=2||Math.abs(raw-newM)<=2){center=raw+tx;}
-            else{center=newH+(raw+tx-oldH)*span;}
-            center=Math.max(Math.min(newH,newM),Math.min(Math.max(newH,newM),center));
-            o.move(Math.round(origin+center-ow*.5f-tx));
+            if(layoutFault||(!flags[ConfigProvider.SHORT_DRAMA]&&!flags[ConfigProvider.GAMES]&&!flags[ConfigProvider.MINI_GAMES])
+                    ||row.getParent()!=frame||overlay.getParent()!=frame||!matches(frame,overlay)){reset();return;}
+            plate.capture();line.capture();
+            int fullWidth=plate.right-plate.left,ow=overlay.getWidth();
+            // 只处理已知的全幅导航行，未知内边界不推测。始终以原始边界为基准，避免多帧越缩越窄。
+            if(fullWidth<=0||ow<=0||line.left!=0||line.right!=fullWidth){reset();return;}
+            int count=0,sum=0,maxWidth=0,selected=-1;boolean hiddenSelection=false;
+            for(int i=0;i<5;i++){
+                PhysicalX slot=slots[i];View item=slot.view;int width=item.getWidth();
+                if(item.getVisibility()!=View.VISIBLE){
+                    if(item.getVisibility()!=View.INVISIBLE||!miuxHidden.contains(item)){reset();return;}
+                    hiddenSelection|=item.isSelected();slot.restore();continue;
+                }
+                if(width<=0||!item.isClickable()){reset();return;}
+                nativeCenter[i]=slot.base()+width*.5f;sum+=width;maxWidth=Math.max(maxWidth,width);
+                int j=count;while(j>0&&nativeCenter[shown[j-1]]>nativeCenter[i]){shown[j]=shown[j-1];j--;}shown[j]=i;count++;
+                if(item.isSelected())selected=i;
+            }
+            if(count<2||count>4||sum>fullWidth||ow>maxWidth*1.5f){reset();return;}
+            int dp8=Math.round(8*row.getResources().getDisplayMetrics().density),pad=Math.min(dp8,(fullWidth-sum)/2);
+            int gap=Math.min(dp8,(fullWidth-sum-2*pad)/(count-1));
+            int compact=sum+(count-1)*gap+2*pad,inset=(fullWidth-compact)/2;
+            int left=pad;
+            for(int j=0;j<count;j++){
+                int i=shown[j],w=slots[i].view.getWidth();compactCenter[i]=left+w*.5f;left+=w+gap;
+                if(j>0&&nativeCenter[i]<=nativeCenter[shown[j-1]]){reset();return;}
+            }
+            // 不通过 setLayoutParams 重新分配五个槽宽；按钮保持宿主测量值、点击监听和原始高度。
+            plate.fit(plate.left+inset,compact);line.fit(0,compact);
+            left=pad;for(int j=0;j<count;j++){PhysicalX slot=slots[shown[j]];slot.move(left);left+=slot.view.getWidth()+gap;}
+            // 当前页面恰好是已隐藏入口时，不将其高亮冒充为另一个按钮，也不切换宿主当前页。
+            maskHiddenSelection(hiddenSelection&&selected<0);
+            if(hiddenSelection&&selected<0){o.restore();return;}
+            float origin=row.getX()-row.getScrollX(),raw=o.base()+ow*.5f-origin,tx=overlay.getTranslationX();
+            int first=shown[0],last=shown[count-1];float start=compactCenter[first],end=compactCenter[last],center;
+            if(selected>=0){
+                center=compactCenter[selected];
+                if(Math.abs(raw-nativeCenter[selected])<=2)center+=tx*(end-start)/(nativeCenter[last]-nativeCenter[first]);
+                else if(Math.abs(raw-center)<=2)center+=tx;
+            }else{
+                float x=raw+tx;center=end;
+                for(int j=1;j<count;j++){int a=shown[j-1],b=shown[j];if(x<=nativeCenter[b]){center=compactCenter[a]+(x-nativeCenter[a])*(compactCenter[b]-compactCenter[a])/(nativeCenter[b]-nativeCenter[a]);break;}}
+            }
+            center=Math.max(start,Math.min(end,center));o.move(Math.round(origin+center-ow*.5f-tx));
         }
     }
     private void miuxBottomTabs(ViewGroup host){
@@ -431,18 +472,18 @@ final class PresentationFilter {
                 default:return;
             }
         }
-        // 整行五个不同标题全部确认后再隐藏；只有三个推广入口都隐藏时再居中原生按钮。
+        // 整行全部确认后再隐藏；2～4 个可见项按原生宽度收紧，5 项恢复。
         boolean hasHiddenSlot=false;
         for(View item:targets){
             if(item.getVisibility()==View.VISIBLE){miuxHidden.add(item);item.setVisibility(View.INVISIBLE);}
             if(miuxHidden.contains(item)&&item.getVisibility()==View.INVISIBLE){miuxWanted.add(item);hasHiddenSlot=true;}
         }
         if(hasHiddenSlot)shieldMiuxRow(row);
-        if(targets.size()==3&&hasHiddenSlot&&home!=null&&mine!=null&&overlay!=null&&!duplicateOverlay&&row.isAttachedToWindow()){
-            MiuxPair pair=miuxPairs.get(row);
-            if(pair!=null&&(pair.home!=home||pair.mine!=mine||pair.overlay!=overlay)){pair.close();pair=null;}
-            if(pair==null){pair=new MiuxPair(row,home,mine,overlay);miuxPairs.put(row,pair);pair.start();}
-            miuxWanted.add(home);pair.align();
+        if(hasHiddenSlot&&home!=null&&mine!=null&&overlay!=null&&!duplicateOverlay&&row.isAttachedToWindow()){
+            MiuxCapsule c=miuxCapsules.get(row);
+            if(c!=null&&!c.matches(frame,overlay)){c.close();c=null;}
+            if(c==null){c=new MiuxCapsule(frame,row,overlay);miuxCapsules.put(row,c);c.start();}
+            miuxWanted.add(overlay);c.align();
         }
     }
     private void bottomTabs(ViewGroup group){
