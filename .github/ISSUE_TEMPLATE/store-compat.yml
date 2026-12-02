@@ -1,0 +1,49 @@
+name: 商店兼容性或功能异常
+description: 反馈特定商店版本、页面或框架环境中的问题。
+title: "[兼容性] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先确认商店轻享已启用、作用域包含小米应用商店，并重新启动商店。议题是公开的：不要上传整个 APK、完整系统日志、账号、令牌、序列号或搜索历史。
+  - type: input
+    id: market
+    attributes:
+      label: 商店版本名与版本码
+      description: 商店轻享首页会显示这两个值。
+      placeholder: 4.131.s.00（40008780）
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 机型、系统构建号及 Android 版本
+      placeholder: 小米 14 Pro / OS4.0.2.0.XNBCNXM / Android 17
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 商店轻享版本、框架名称与版本
+      placeholder: MarketLite 版本 / LSPosed、Vector 或其他框架及版本
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: 连接状态、作用域和相关开关
+      description: 是否选中 com.xiaomi.market、是否重启商店、首页显示的连接和适配状态，以及相关设置。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 页面、复现步骤、预期与实际结果
+      description: 从哪里进入？点了什么？最后看到了什么？若能对比，请也说明关闭该开关时的情况。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏截图、录屏或相关报错
+      description: 界面异常请尽量附图并标明位置。请遮住账号、通知等个人信息；无法截图时可改贴最短的相关报错片段。

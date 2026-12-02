@@ -70,7 +70,7 @@ final class GlassUi {
         return new RippleDrawable(ColorStateList.valueOf(primary ? 0x20d6faff : 0x292678a9), face, mask);
     }
 
-    /** 0: home, 1: settings, 2: about. Draw into a square even in non-square bounds. */
+    /** 0: home, 1: store configuration, 2: module settings. */
     static Drawable icon(Context c, int index, boolean selected) { return new Glyph(c, index, selected); }
 
     private static Shader wash(int a, int b, int c) {
@@ -242,8 +242,16 @@ final class GlassUi {
                 line.addCircle(9.5f, 8, 2.5f, Path.Direction.CW);
                 line.addCircle(14.5f, 16, 2.5f, Path.Direction.CW);
             } else {
-                line.addCircle(12, 12, 8.75f, Path.Direction.CW);
-                line.moveTo(12, 11.5f); line.lineTo(12, 16.2f);
+                // A six-tooth outline in the same 24-unit grid and stroke as the other tabs.
+                for (int tooth=0; tooth<6; tooth++) {
+                    for (int corner=0; corner<4; corner++) {
+                        double angle=Math.toRadians(tooth*60 + (corner==0?-24:corner==1?-13:corner==2?13:24) - 90);
+                        float radius=(corner==1||corner==2)?9.25f:7.15f;
+                        float x=12+radius*(float)Math.cos(angle), y=12+radius*(float)Math.sin(angle);
+                        if(tooth==0&&corner==0)line.moveTo(x,y);else line.lineTo(x,y);
+                    }
+                }
+                line.close();line.addCircle(12,12,2.8f,Path.Direction.CW);
             }
         }
         @Override public int getIntrinsicWidth() { return size; }
@@ -259,10 +267,6 @@ final class GlassUi {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(selected ? 2.1f : 1.7f);
             c.drawPath(line, paint);
-            if (index != 0 && index != 1) {
-                paint.setStyle(Paint.Style.FILL);
-                c.drawCircle(12, 7.9f, 1.15f, paint);
-            }
             c.restoreToCount(origin);
         }
     }

@@ -1,10 +1,22 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.marketlite">
     <uses-permission android:name="android.permission.INTERNET" />
-    <queries><package android:name="com.xiaomi.market" /><package android:name="com.miui.hybrid" /><package android:name="org.matrix.vector.manager" /><package android:name="me.weishu.kernelsu" /></queries>
+    <queries><package android:name="com.xiaomi.market" /><package android:name="com.miui.hybrid" /><package android:name="me.weishu.kernelsu" /></queries>
     <application android:label="商店轻享" android:icon="@drawable/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name="io.github.marketlite.MainActivity" android:exported="true">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+        <activity android:name="io.github.marketlite.MainActivity" android:enabled="true" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
         </activity>
+        <activity-alias android:name="io.github.marketlite.LauncherAlias"
+            android:targetActivity="io.github.marketlite.MainActivity" android:enabled="true" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <provider android:name="io.github.marketlite.ConfigProvider" android:authorities="io.github.w999w.marketlite.settings" android:exported="true" />
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="Market advertisement presentation controls" />

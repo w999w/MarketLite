@@ -15,33 +15,44 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * Hook 不修改下载请求、安装验证、账号、设备标识或安全检查；只控制展示。
  */
 public final class MarketLite implements IXposedHookLoadPackage {
-    private static final String PACKAGE = "com.xiaomi.market";
-
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
-        if (!PACKAGE.equals(p.packageName) || !PACKAGE.equals(p.processName)) return;
+        if (!KnownMarketBuild.isMainProcess(p.packageName, p.processName)) return;
         final java.util.concurrent.atomic.AtomicBoolean attached=new java.util.concurrent.atomic.AtomicBoolean();
         XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
                 Context ctx = (Context) param.args[0];
-                if (!PACKAGE.equals(ctx.getPackageName())||!attached.compareAndSet(false,true)) return;
-                if (!MarketVersion.matchesKnownBuild(MarketVersion.installed(ctx))) {
-                    XposedBridge.log("MarketLite: no profile for installed market version");
-                    return;
-                }
-                LiveSettings settings=new LiveSettings(ctx);
-                settings.refresh();
-                // 仅对已知展示方法、预期返回类型生效。商店小版本改签名时跳过该规则。
-                suppress(settings,ConfigProvider.SPLASH,p.classLoader,boolean.class,false,"com.xiaomi.market.ui.splash.SplashManager","canShowSplash","needShowSplash");
-                suppress(settings,ConfigProvider.SPLASH,p.classLoader,void.class,null,"com.xiaomi.market.ui.splash.SplashManager","trySplashWhenApplicationForeground");
-                suppress(settings,ConfigProvider.DETAIL,p.classLoader,boolean.class,false,"com.xiaomi.market.common.network.retrofit.response.bean.AppDetailV3","showRecommend","showTopBanner","showTopVideo","needShowAds","getShowOpenScreenAd");
-                installDownloadRecommendations(settings,p.classLoader);
-                suppress(settings,ConfigProvider.UPDATE,p.classLoader,void.class,null,"com.xiaomi.market.ui.UpdateListRvAdapter","generateRecommendGroupItems");
-                PresentationFilter filter=new PresentationFilter(settings);
-                settings.onChange=filter::refresh;
-                try{filter.install(p.classLoader);}catch(Exception | LinkageError e){XposedBridge.log("MarketLite: presentation initialization skipped ("+e.getClass().getSimpleName()+")");}
+                if (!MarketVersion.PACKAGE.equals(ctx.getPackageName()) || !attached.compareAndSet(false,true)) return;
+                LiveSettings settings = new LiveSettings(ctx);
+                // Both profiles read the same read-only provider. Start observing before the first read.
                 settings.observe();
+                settings.refresh();
+                // This optional preference is scoped to the native store settings screen only.
+                try { MarketSettingsEntry.install((Application) param.thisObject, p.classLoader); }
+                catch (Exception | LinkageError ignored) { XposedBridge.log("MarketLite: store settings entry unavailable"); }
+                MarketVersion.dispatch(MarketVersion.installed(ctx),
+                        () -> installVerified(settings, p.classLoader),
+                        () -> installCompatible(settings, (Application) param.thisObject, p.classLoader));
             }
         });
+    }
+
+    /** Exactly the 1.2.1 profile. No unknown build enters these private host hooks. */
+    private static void installVerified(LiveSettings settings, ClassLoader loader) {
+        suppress(settings,ConfigProvider.SPLASH,loader,boolean.class,false,"com.xiaomi.market.ui.splash.SplashManager","canShowSplash","needShowSplash");
+        suppress(settings,ConfigProvider.SPLASH,loader,void.class,null,"com.xiaomi.market.ui.splash.SplashManager","trySplashWhenApplicationForeground");
+        suppress(settings,ConfigProvider.DETAIL,loader,boolean.class,false,"com.xiaomi.market.common.network.retrofit.response.bean.AppDetailV3","showRecommend","showTopBanner","showTopVideo","needShowAds","getShowOpenScreenAd");
+        installDownloadRecommendations(settings,loader);
+        suppress(settings,ConfigProvider.UPDATE,loader,void.class,null,"com.xiaomi.market.ui.UpdateListRvAdapter","generateRecommendGroupItems");
+        PresentationFilter filter=new PresentationFilter(settings);
+        settings.onChange=filter::refresh;
+        try{filter.install(loader);}catch(Exception | LinkageError e){XposedBridge.log("MarketLite: presentation initialization skipped ("+e.getClass().getSimpleName()+")");}
+    }
+
+    private static void installCompatible(LiveSettings settings, Application app, ClassLoader loader) {
+        CompatiblePresentation filter = new CompatiblePresentation(settings);
+        settings.onChange = filter::refresh;
+        try { filter.install(app, loader); }
+        catch (Exception | LinkageError e) { XposedBridge.log("MarketLite: optional presentation initialization skipped"); }
     }
 
     /** 下载推荐使用独立展示模型，复制为空推荐列表，不返回 null、不修改下载任务。 */
@@ -85,7 +96,7 @@ public final class MarketLite implements IXposedHookLoadPackage {
         Runnable onChange;
         final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
         final Runnable pendingRefresh=this::refresh;
-        private boolean unavailable;
+        private boolean unavailable, observing, observerFailed;
         LiveSettings(Context context){this.context=context;}
         void refresh(){
             try(Cursor c=context.getContentResolver().query(ConfigProvider.FLAGS_URI,null,null,null,null)){
@@ -108,10 +119,11 @@ public final class MarketLite implements IXposedHookLoadPackage {
             XposedBridge.log("MarketLite: live settings refreshed");
         }
         void observe(){
+            if(observing)return;
             try{context.getContentResolver().registerContentObserver(ConfigProvider.FLAGS_URI,false,new android.database.ContentObserver(handler){
                 // 批量按钮一次改多个配置，只合并成一次跨进程读取与界面刷新。
                 @Override public void onChange(boolean selfChange){handler.removeCallbacks(pendingRefresh);handler.postDelayed(pendingRefresh,75);}
-            });}catch(Exception e){XposedBridge.log("MarketLite: live observer unavailable");}
+            });observing=true;}catch(Exception | LinkageError e){if(!observerFailed)XposedBridge.log("MarketLite: live observer unavailable");observerFailed=true;}
         }
     }
 

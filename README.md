@@ -1,8 +1,8 @@
 # <img src="docs/branding/marketlite-icon.png" width="44" height="44" alt="街角铺图标"> 商店轻享 · MarketLite
 
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![ChatGPT 辅助开发](https://img.shields.io/badge/ChatGPT-辅助开发-367968?style=flat-square)](https://chatgpt.com/) ![模块语言 Java](https://img.shields.io/badge/模块-Java-B65319?style=flat-square) ![构建脚本 PowerShell](https://img.shields.io/badge/构建脚本-PowerShell-2465AA?style=flat-square) [![正式版 1.2.1](https://img.shields.io/badge/正式版-1.2.1-287A54?style=flat-square)](https://github.com/w999w/MarketLite/releases/tag/v1.2.1)
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness) [![ChatGPT 辅助开发](https://img.shields.io/badge/ChatGPT-辅助开发-367968?style=flat-square)](https://chatgpt.com/) ![模块语言 Java](https://img.shields.io/badge/模块-Java-B65319?style=flat-square) ![构建脚本 PowerShell](https://img.shields.io/badge/构建脚本-PowerShell-2465AA?style=flat-square) [![正式版 1.3.0](https://img.shields.io/badge/正式版-1.3.0-287A54?style=flat-square)](https://github.com/w999w/MarketLite/releases/tag/v1.3.0)
 
-为小米应用商店减少广告和推荐，保留常用入口。**[下载正式版 APK](https://github.com/w999w/MarketLite/releases/download/v1.2.1/MarketLite-1.2.1.apk)** · [源码仓库](https://github.com/w999w/MarketLite) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite)
+为小米应用商店减少广告和推荐，保留常用入口。**[下载正式版 APK](https://github.com/w999w/MarketLite/releases/download/v1.3.0/MarketLite-1.3.0.apk)** · [源码仓库](https://github.com/w999w/MarketLite) · [Xposed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.w999w.marketlite)
 
 ## 功能
 
@@ -10,13 +10,17 @@
 2. **整理首页与搜索**：隐藏搜索框推广词，自选首页标签、顺序和默认打开的页面。
 3. **精简底部导航**：短剧、游戏、小游戏可分别隐藏，剩余按钮和圆角底栏随数量调整。
 4. **自选「我的」入口**：保留常用快捷方式，隐藏不需要的入口与底部推荐。
-5. **管理模块外观与状态**：首页显示适配状态和离线更新日志。默认玻璃主题，也可切换为支持自定义配色的清晰纯色主题。
+5. **管理模块外观与状态**：首页查看商店适配和框架连接；在「设置」切换主题、显示或隐藏模块桌面图标，或进入「关于」。匹配到商店原生设置页时，也可从其中的「商店轻享设置」进入，隐藏桌面图标后仍可使用。
 
 ## 截图
 
-**模块界面** · 首页可切换主题，底部保留最近三条更新日志。配置分为「去广告」「界面」「工具」三个标签页，页内功能默认展开。
+**模块界面** · 「首页」看适配状态和最近三条日志；「配置」调整商店展示；「设置」管理模块本身，末项「关于」打开独立页面。
 
-<p><img src="docs/screenshots/home.webp" width="30%" alt="商店轻享首页"> <img src="docs/screenshots/settings.webp" width="30%" alt="去广告设置页"> <img src="docs/screenshots/flat.webp" width="30%" alt="清晰纯色主题：无描边白色分组卡与薄荷绿状态卡"></p>
+<p><img src="docs/screenshots/home.webp" width="30%" alt="商店轻享首页"> <img src="docs/screenshots/settings.webp" width="30%" alt="去广告设置页"> <img src="docs/screenshots/module-settings.webp" width="30%" alt="模块设置：主题、桌面图标及关于"></p>
+
+**商店内入口** · 在已识别的商店设置页，标题下的第一项是「商店轻享设置」。它不占用「我的」页，也不依赖模块桌面图标；点按返回可回到商店设置。
+
+![商店设置首项：商店轻享设置](docs/screenshots/store-settings-entry.webp)
 
 **默认优化效果** · 首页搜索框的推广词变为「搜索应用」，搜索与下载管理入口保留。上图为优化前，下图为优化后。
 
@@ -33,12 +37,17 @@
 | 小米 14 Pro | 澎湃 4 · OS4.0.2.0.XNBCNXM · Android 17 | 4.131.s.00（40008780） | 实机安装；搜索优化、底栏和设置界面 |
 | 小米 14 Pro | 澎湃 3 · OS3.0.310.0.WNBCNXM · Android 16 | 4.131.s.00（40008780） | 历史实测，未对本版做完整回归 |
 
-在 **Vector** 中启用「商店轻享」，作用域只选小米应用商店（`com.xiaomi.market`），然后重新启动商店。按商店**版本名和版本码**匹配规则，未知版本不套用已知规则。显示设置不需要单独授予模块 Root，系统工具另行授权。
+**框架与作用域。** 在支持传统 Xposed API 82 的框架（如 LSPosed 或 Vector）里启用商店轻享，作用域勾选「小米应用商店」（`com.xiaomi.market`），强行停止并重新打开商店。模块不检查特定管理器是否安装；连接状态表示商店进程是否读过模块配置，不等于每一个广告位都已命中。外观配置无需单独授予模块 Root，可选系统工具的 Root 授权保持独立。参见 [LSPosed 官方启用说明](https://github.com/LSPosed/LSPosed/wiki/How-to-use-it)、[作用域说明](https://github.com/LSPosed/LSPosed/wiki/Module-Scope) 与 [Vector 的兼容说明](https://github.com/JingMatrix/Vector/blob/v2.2/README.md)。
+
+**商店版本。** 版本名、版本码都匹配已验证构建时使用完整规则；其余版本仍可配置并尝试兼容，只处理能明确识别的展示入口，不能保证所有功能有效。不会把整套旧规则强加给新版商店。上表为实机记录，不代表所有框架、系统、商店版本组合均实测通过。
+
+遇到异常请到[源码仓库提交兼容性议题](https://github.com/w999w/MarketLite/issues/new?template=store-compat.yml)。请注明**机型、系统构建号和 Android 版本、商店版本名和版本码、模块与框架版本、作用域和开关状态**；写明问题页面、复现步骤、预期与实际结果。界面问题请附打码截图或录屏，崩溃可贴相关错误片段，勿上传账号信息、设备标识或完整日志。
 
 ## 如何恢复
 
 - **恢复某一项**：在模块配置中关闭对应的「去除」开关，或重新开启「显示」开关，然后重新进入商店页面。
-- **恢复整个商店界面**：在 Vector 停用模块，强行停止并重新打开小米应用商店。不必清除商店数据。
+- **恢复整个商店界面**：在所用框架中停用模块，强行停止并重新打开小米应用商店。不必清除商店数据。
+- **恢复桌面图标**：从商店自己的「设置 → 商店轻享设置」（仅在识别到该页面时显示），或从支持「模块设置」的框架管理器打开商店轻享，在「设置」重新显示桌面图标。也可用已授权的 ADB 运行 `adb shell am start -a android.intent.action.MAIN -c de.robv.android.xposed.category.MODULE_SETTINGS -n io.github.w999w.marketlite/io.github.marketlite.MainActivity`。仅桌面启动入口受此开关控制，模块仍安装在系统中。
 - **曾卸载快应用框架**：先在「配置 → 工具」中恢复；单纯停用或卸载模块不会恢复该系统组件。详见[快应用恢复指南](https://github.com/w999w/MarketLite/blob/main/docs/quick-app-recovery.md)。
 
 ## 借鉴项目与作者
