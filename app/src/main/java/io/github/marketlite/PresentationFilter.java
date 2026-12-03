@@ -10,9 +10,6 @@ import android.widget.TextView;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
 
 /**
  * 商店界面层适配。仅通过明确的资源 ID、容器类型和文案识别目标控件。
@@ -21,6 +18,7 @@ import de.robv.android.xposed.XposedHelpers;
  */
 final class PresentationFilter {
     private final MarketLite.LiveSettings settings;
+    private ViewAccess access;
     private boolean[] flags;
     private int startTab;
     private String order;
@@ -42,12 +40,18 @@ final class PresentationFilter {
     };
     private static final ColorStateList HIDDEN_HINT = new ColorStateList(new int[][]{new int[0]},new int[]{0});
     private int detailViewId=-1,pagerViewId=-1;
+    private boolean adaptive;
+    private int lastBottomOptions=-1;
+    private final java.util.Map<View,java.lang.ref.WeakReference<AdaptiveBinding>> adaptiveSeen=new java.util.WeakHashMap<>();
+    private final java.util.Set<AdaptiveBinding> adaptiveAttached=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<AdaptiveBinding,Boolean>());
+    private final AdaptiveTree adaptiveTree=new AdaptiveTree();
     private boolean layoutFault;
     private boolean initialTabAttempted;
     PresentationFilter(MarketLite.LiveSettings settings){this.settings=settings;this.flags=settings.flags;this.startTab=settings.startTab;this.order=settings.order;}
     void refresh(){
         if(startTab!=settings.startTab)initialTabAttempted=false;
         flags=settings.flags;startTab=settings.startTab;order=settings.order;
+        if(adaptive){logBottomOptions();for(AdaptiveBinding b:new ArrayList<>(adaptiveAttached))b.refresh();return;}
         layoutFault=false;restoreChangedViews();
         for(View grid:new ArrayList<>(mineBindings.keySet()))if(grid!=null)reconcileMineGrid(grid);
         for(View root:new ArrayList<>(roots))if(root!=null&&root.isAttachedToWindow()&&root.getWindowVisibility()==View.VISIBLE)safeScan(root);
@@ -58,7 +62,7 @@ final class PresentationFilter {
         miuxWanted.clear();releaseMiuxTabs(null);
     }
     private boolean hasUiRules(){if(startTab!=0||!SettingsPolicy.DEFAULT_ORDER.equals(order))return true;for(int i=ConfigProvider.ORCHARD;i<flags.length;i++)if(flags[i])return true;return false;}
-    private void layoutFailure(Throwable error){if(!layoutFault)XposedBridge.log("MarketLite: UI layout rule paused ("+error.getClass().getSimpleName()+")");layoutFault=true;restoreChangedViews();for(View grid:new ArrayList<>(mineBindings.keySet()))if(grid!=null)reconcileMineGrid(grid);}
+    private void layoutFailure(Throwable error){if(!layoutFault)HookRuntime.log("MarketLite: UI layout rule paused ("+error.getClass().getSimpleName()+")");layoutFault=true;restoreChangedViews();for(View grid:new ArrayList<>(mineBindings.keySet()))if(grid!=null)reconcileMineGrid(grid);}
     private void safeScan(View root){
         if(layoutFault||!hasUiRules())return;
         bottomVisited.clear();miuxWanted.clear();
@@ -103,19 +107,211 @@ final class PresentationFilter {
         miuxWanted.add(row);
         if(!row.isClickable())row.setClickable(true); // 未命中可见子项才由行自身消耗触摸。
     }
+    private enum Widget { BOTTOM, INPUT, HOME, MINE }
+    /** Unknown builds: named UI constructors/lifecycles only. A limited exact-ID lookup on resume
+     * also discovers already-created navigation widgets. No window-wide layout/scroll/draw scan. */
+    void installAdaptive(ClassLoader loader){
+        if(adaptive)return;
+        adaptive=true;logBottomOptions();
+        try{installBottomDiscovery();}catch(Exception | LinkageError e){bottomNote("resume discovery unavailable");}
+        int available=0;
+        if(watchConstructors(loader,AdaptiveLayout.NAV,ViewGroup.class,Widget.BOTTOM))available++;
+        if(watchConstructors(loader,AdaptiveLayout.INPUT,android.widget.AutoCompleteTextView.class,Widget.INPUT))available++;
+        if(watchConstructors(loader,AdaptiveLayout.PAGER,ViewGroup.class,Widget.HOME))available++;
+        try{
+            Class<?> owner=Class.forName(AdaptiveLayout.FEED,false,loader);
+            Class<?> fragment=Class.forName("androidx.fragment.app.Fragment",false,loader);
+            Method method=owner.getDeclaredMethod("onViewCreated",View.class,android.os.Bundle.class);
+            if(fragment.isAssignableFrom(owner)&&method.getReturnType()==void.class&&java.lang.reflect.Modifier.isPublic(method.getModifiers())&&!java.lang.reflect.Modifier.isStatic(method.getModifiers())){
+                HookRuntime.hook(method,new HookRuntime.Callback(){@Override protected void after(HookRuntime.Call c){
+                    if(!c.hasThrowable()&&c.thisObject!=null&&c.thisObject.getClass()==owner&&c.args[0] instanceof ViewGroup)watchWidget((View)c.args[0],Widget.MINE);
+                }});available++;
+            }
+        }catch(Exception | LinkageError ignored){/* A changed Fragment is not a match. */}
+        HookRuntime.log("MarketLite: adaptive widget capabilities available: "+available);
+    }
+    private boolean watchConstructors(ClassLoader loader,String name,Class<?> role,Widget kind){
+        boolean registered=false;
+        try{
+            Class<?> type=Class.forName(name,false,loader);if(!role.isAssignableFrom(type))return false;
+            Class<?> context=android.content.Context.class,attrs=android.util.AttributeSet.class;
+            Class<?>[][] signatures={{context},{context,attrs},{context,attrs,int.class},{context,attrs,int.class,int.class}};
+            HookRuntime.Callback cb=new HookRuntime.Callback(){@Override protected void after(HookRuntime.Call c){
+                if(!c.hasThrowable()&&c.thisObject!=null&&c.thisObject.getClass()==type)watchWidget((View)c.thisObject,kind);
+            }};
+            for(Class<?>[] sig:signatures)try{HookRuntime.hook(kind==Widget.BOTTOM?type.getDeclaredConstructor(sig):type.getConstructor(sig),cb);registered=true;}catch(Exception | LinkageError ignored){}
+        }catch(Exception | LinkageError ignored){}
+        return registered;
+    }
+    private void bottomNote(String stage){if(observed.add("adaptive bottom "+stage))HookRuntime.log("MarketLite: adaptive bottom "+stage);}
+    private void logBottomOptions(){int mask=(flags[ConfigProvider.SHORT_DRAMA]?1:0)|(flags[ConfigProvider.GAMES]?2:0)|(flags[ConfigProvider.MINI_GAMES]?4:0);
+        if(mask!=lastBottomOptions){lastBottomOptions=mask;HookRuntime.log("MarketLite: adaptive bottom options mask="+mask+" (drama=1 game=2 mini=4), enabled="+Integer.bitCount(mask));}}
+    private void watchWidget(View v,Widget kind){watchWidget(v,kind,false);}
+    private void watchWidget(View v,Widget kind,boolean marketActivityScope){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()||(!marketActivityScope&&!MarketVersion.PACKAGE.equals(v.getContext().getPackageName())))return;
+        java.lang.ref.WeakReference<AdaptiveBinding> ref=adaptiveSeen.get(v);AdaptiveBinding binding=ref==null?null:ref.get();
+        if(binding!=null){if(marketActivityScope&&v.isAttachedToWindow())binding.onViewAttachedToWindow(v);return;}
+        binding=new AdaptiveBinding(v,kind);adaptiveSeen.put(v,new java.lang.ref.WeakReference<>(binding));v.addOnAttachStateChangeListener(binding);
+        if(v.isAttachedToWindow())binding.onViewAttachedToWindow(v);
+    }
+    private void installBottomDiscovery(){
+        if(!(settings.context instanceof android.app.Application))return;
+        ((android.app.Application)settings.context).registerActivityLifecycleCallbacks(new android.app.Application.ActivityLifecycleCallbacks(){
+            final java.util.Map<Activity,BottomProbe> active=new java.util.IdentityHashMap<>();
+            @Override public void onActivityResumed(Activity a){try{
+                if(!MarketVersion.PACKAGE.equals(a.getPackageName())||active.containsKey(a))return;
+                BottomProbe p=new BottomProbe(a.getWindow().getDecorView());active.put(a,p);p.queue(0);
+            }catch(Exception | LinkageError ignored){}}
+            private void drop(Activity a){BottomProbe p=active.remove(a);if(p!=null)p.close();}
+            @Override public void onActivityPaused(Activity a){drop(a);}
+            @Override public void onActivityDestroyed(Activity a){drop(a);}
+            @Override public void onActivityCreated(Activity a,android.os.Bundle s){} @Override public void onActivityStarted(Activity a){}
+            @Override public void onActivityStopped(Activity a){drop(a);} @Override public void onActivitySaveInstanceState(Activity a,android.os.Bundle s){}
+        });
+    }
+    // No global layout listener: at most three primary ID lookups (+ one fallback) per resume, not per frame.
+    // Once found, watch only the small known bottom container. Late/replaced children get the same deduplicated binding.
+    private final class BottomProbe implements Runnable,View.OnLayoutChangeListener,View.OnAttachStateChangeListener {
+        final View decor;final int primary,secondary;View scope,nav;int attempts;boolean queued,closed;
+        BottomProbe(View decor){this.decor=decor;primary=resource("tab_container_layout","bottom_tab_container_layout");secondary=resource("tab_container","bottom_tab_container");}
+        int resource(String a,String b){android.content.res.Resources r=decor.getResources();int i=r.getIdentifier(a,"id",MarketVersion.PACKAGE);return i!=0?i:r.getIdentifier(b,"id",MarketVersion.PACKAGE);}
+        void queue(long ms){if(!closed&&!queued&&(scope!=null||attempts<3)){queued=true;decor.postDelayed(this,ms);}}
+        @Override public void run(){queued=false;if(closed)return;try{
+            if(scope==null){
+                if(++attempts>3)return;
+                View found=primary!=0?decor.findViewById(primary):(secondary!=0?decor.findViewById(secondary):null);
+                if(found==null&&attempts==3&&primary!=0&&secondary!=0)found=decor.findViewById(secondary);
+                if(found==null&&attempts==3){found=AdaptiveLayout.lowerScope(adaptiveTree,decor,adaptiveTree);if(found!=null)bottomNote("semantic lower scope found");}
+                if(!(found instanceof ViewGroup)){queue(attempts==1?300:1200);return;}
+                scope=found;scope.addOnAttachStateChangeListener(this);scope.addOnLayoutChangeListener(this);bottomNote("resume scope found");
+            }
+            if(!scope.isAttachedToWindow()||(nav!=null&&nav.isAttachedToWindow()&&within(nav,scope)))return;
+            forgetNav();View candidate=AdaptiveLayout.navigatorIn(adaptiveTree,scope);
+            if(candidate!=null){nav=candidate;if(nav!=scope)nav.addOnAttachStateChangeListener(this);bottomNote("navigator found via resume scope");watchWidget(nav,Widget.BOTTOM,true);}
+        }catch(Exception | LinkageError ignored){close();}}
+        void forgetNav(){if(nav!=null&&nav!=scope)nav.removeOnAttachStateChangeListener(this);nav=null;}
+        void forgetScope(){forgetNav();if(scope!=null){scope.removeOnAttachStateChangeListener(this);scope.removeOnLayoutChangeListener(this);scope=null;}}
+        void close(){closed=true;decor.removeCallbacks(this);queued=false;forgetScope();}
+        @Override public void onViewAttachedToWindow(View v){queue(0);}
+        @Override public void onViewDetachedFromWindow(View v){if(v==scope)forgetScope();else if(v==nav)forgetNav();queue(80);}
+        @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){if(nav==null)queue(80);}
+    }
+    private static final class AdaptiveTree implements AdaptiveLayout.Tree<View>,AdaptiveLayout.Band<View> {
+        private final int[] windowXY=new int[2],widgetXY=new int[2];
+        @Override public boolean lower(View v,boolean bar){View window=v.getRootView();if(window==null||window.getWidth()<=0||v.getWidth()<=0)return false;
+            window.getLocationInWindow(windowXY);v.getLocationInWindow(widgetXY);return AdaptiveLayout.inLowerBand(window.getHeight(),widgetXY[1]-windowXY[1],v.getHeight(),bar);
+        }
+        // Resource IDs are specific to Resources; a vendor overlay or another package must not match by entry name alone.
+        private final java.util.Map<android.content.res.Resources,android.util.SparseArray<String>> names=new java.util.WeakHashMap<>();
+        @Override public String id(View v){
+            int key=v.getId();if(key==View.NO_ID)return "";
+            android.content.res.Resources res=v.getResources();android.util.SparseArray<String> cache=names.get(res);
+            if(cache==null){cache=new android.util.SparseArray<>();names.put(res,cache);}String name=cache.get(key);
+            if(name!=null)return name;
+            try{name=res.getResourceName(key);}catch(android.content.res.Resources.NotFoundException e){return "?";}
+            if(cache.size()<192)cache.put(key,name);return name;
+        }
+        @Override public String type(View v){return v.getClass().getName();}
+        @Override public boolean is(View v,AdaptiveLayout.Role role){switch(role){
+            case GROUP:return v instanceof ViewGroup;case FRAME:return v instanceof android.widget.FrameLayout;
+            case ROW:return v instanceof android.widget.LinearLayout&&((android.widget.LinearLayout)v).getOrientation()==android.widget.LinearLayout.HORIZONTAL;
+            case IMAGE:return v instanceof android.widget.ImageView;case EDIT:return v instanceof android.widget.EditText;
+            case TEXT:return v instanceof TextView&&!(v instanceof android.widget.EditText);default:return false;
+        }}
+        @Override public boolean clickable(View v){return v.isClickable();}
+        @Override public int count(View v){return v instanceof ViewGroup?((ViewGroup)v).getChildCount():0;}
+        @Override public View child(View v,int i){return ((ViewGroup)v).getChildAt(i);}
+        @Override public View parent(View v){return v.getParent() instanceof View?(View)v.getParent():null;}
+        @Override public CharSequence title(View v){return ((TextView)v).getText();}
+    }
+    private boolean adaptiveEnabled(Widget kind){
+        switch(kind){
+            case BOTTOM:return flags[ConfigProvider.SHORT_DRAMA]||flags[ConfigProvider.GAMES]||flags[ConfigProvider.MINI_GAMES];
+            case INPUT:return flags[ConfigProvider.SEARCH_HISTORY_ONLY];case MINE:return flags[ConfigProvider.MINE_RECOMMEND];
+            case HOME:for(int i=0;i<ConfigProvider.HOME_LABELS.length;i++)if(flags[ConfigProvider.HOME_FIRST+i])return true;
+        }
+        return false;
+    }
+    private boolean hideDestination(int index){
+        return (index==1&&flags[ConfigProvider.SHORT_DRAMA])||(index==2&&flags[ConfigProvider.GAMES])||(index==3&&flags[ConfigProvider.MINI_GAMES]);
+    }
+    private final class AdaptiveBinding implements View.OnAttachStateChangeListener,View.OnLayoutChangeListener,Runnable {
+        final View root;final Widget kind;final java.util.Map<View,OriginalView> edits=new java.util.IdentityHashMap<>();
+        View layoutParent;boolean watching,pending;AdaptiveBottom bottom;
+        final AdaptiveLayout.Trace trace=new AdaptiveLayout.Trace();int retries;
+        final Runnable settle=new Runnable(){public void run(){if(watching&&bottom==null){refresh();if(watching&&bottom==null)retry();}}};
+        void retry(){if(kind==Widget.BOTTOM&&retries<3){int step=retries++;root.postDelayed(settle,step==0?120:(step==1?500:1400));}}
+        AdaptiveBinding(View root,Widget kind){this.root=root;this.kind=kind;}
+        @Override public void onViewAttachedToWindow(View v){adaptiveAttached.add(this);if(kind==Widget.BOTTOM)bottomNote("candidate attached");refresh();}
+        @Override public void onViewDetachedFromWindow(View v){adaptiveAttached.remove(this);stop();}
+        @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+            if(watching&&!pending){pending=true;root.postOnAnimation(this);}
+        }
+        @Override public void run(){pending=false;if(watching)refresh();}
+        void refresh(){
+            try{
+                if(!root.isAttachedToWindow()||!adaptiveEnabled(kind)){stop();return;}
+                if(!watching){watching=true;root.addOnLayoutChangeListener(this);layoutParent=adaptiveTree.parent(root);if(layoutParent!=null)layoutParent.addOnLayoutChangeListener(this);retries=0;retry();}
+                if(kind==Widget.BOTTOM){
+                    AdaptiveLayout.Bar<View> bar=AdaptiveLayout.bottom(adaptiveTree,root,trace);
+                    if(bottom!=null&&!bottom.same(bar))releaseBottom();
+                    if(bar!=null&&!adaptiveTree.lower(bar.frame,true)){releaseBottom();if(root.getHeight()>0)bottomNote("geometry pending: bottom placement");return;}
+                    if(bar!=null){
+                        bottomNote("fingerprint accepted, slots="+bar.tabs.size());
+                        if(bottom==null)bottom=new AdaptiveBottom(this,bar);
+                        if(bottom.align()){bottomNote("capsule active, visible="+(bar.tabs.size()-Integer.bitCount(bottom.hidden)));
+                            root.removeCallbacks(settle);bottom.listen();}
+                        else{if(root.getWidth()>0)bottomNote("geometry pending: "+bottom.stage);releaseBottom();}
+                    }else if(root.getWidth()>0)bottomNote("fingerprint pending: "+trace.stage);
+                    return;
+                }
+                List<View> want=new ArrayList<>();
+                if(kind==Widget.INPUT&&AdaptiveLayout.searchInput(adaptiveTree,root))want.add(root);
+                else if(kind==Widget.MINE&&AdaptiveLayout.mineFeed(adaptiveTree,root,AdaptiveLayout.FEED))want.add(root);
+                else if(kind==Widget.HOME){
+                    List<AdaptiveLayout.Tab<View>> tabs=AdaptiveLayout.home(adaptiveTree,root);
+                    if(tabs!=null){int keep=0;for(AdaptiveLayout.Tab<View> tab:tabs){
+                        // Never move, index into, auto-click or reflect into an unknown pager. Keep its active destination.
+                        boolean active=tab.slot.isSelected()||tab.button.isSelected()||tab.title.isSelected()||tab.slot.isActivated()||tab.button.isActivated()||tab.title.isActivated();
+                        if(flags[ConfigProvider.HOME_FIRST+tab.index]&&!active)want.add(tab.slot);
+                        else if(tab.slot.getVisibility()==View.VISIBLE&&tab.button.isEnabled())keep++;
+                    }if(keep==0)want.clear();}
+                }
+                java.util.Iterator<java.util.Map.Entry<View,OriginalView>> it=edits.entrySet().iterator();
+                while(it.hasNext()){java.util.Map.Entry<View,OriginalView> e=it.next();if(!want.contains(e.getKey())){e.getValue().restore(e.getKey());it.remove();}}
+                for(View v:want){
+                    if(kind==Widget.INPUT){TextView field=(TextView)v;ColorStateList previous=field.getHintTextColors();
+                        if(previous!=null&&previous!=HIDDEN_HINT){OriginalView s=snapshot(v);s.previousHintColors=previous;s.searchHintChanged=true;field.setHintTextColor(HIDDEN_HINT);}
+                    }else if(v.getVisibility()==View.VISIBLE){OriginalView s=snapshot(v);s.visibilityChanged=true;s.appliedVisibility=View.GONE;v.setVisibility(View.GONE);}
+                }
+            }catch(Exception | LinkageError ignored){stop();}
+        }
+        private OriginalView snapshot(View v){OriginalView s=edits.get(v);if(s==null){s=new OriginalView(v);edits.put(v,s);}return s;}
+        void releaseBottom(){AdaptiveBottom old=bottom;bottom=null;if(old!=null)old.close();}
+        void stop(){
+            if(watching){watching=false;root.removeOnLayoutChangeListener(this);if(layoutParent!=null)layoutParent.removeOnLayoutChangeListener(this);layoutParent=null;}
+            if(pending){root.removeCallbacks(this);pending=false;}root.removeCallbacks(settle);
+            releaseBottom();
+            for(java.util.Map.Entry<View,OriginalView> e:edits.entrySet())try{e.getValue().restore(e.getKey());}catch(Exception | LinkageError ignored){}
+            edits.clear();
+        }
+    }
+
     void install(ClassLoader loader){
+        access=new ViewAccess(loader,View.class);
         installHomeIndicator(loader);
         installHomeTransitions(loader);
         installMineItemFallback(loader);
-        XposedHelpers.findAndHookMethod(Activity.class,"onResume",new XC_MethodHook(){
-            @Override protected void afterHookedMethod(MethodHookParam p){
+        HookRuntime.findAndHookMethod(Activity.class,"onResume",new HookRuntime.Callback(){
+            @Override protected void after(HookRuntime.Call p){
+                if(p.hasThrowable())return;
                 Activity a=(Activity)p.thisObject;
                 if(!"com.xiaomi.market".equals(a.getPackageName()))return;
                 settings.refresh();
                 View decor=a.getWindow().getDecorView();
                 roots.add(decor);
-                if(Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(decor,"marketlite.ui"))){safeScan(decor);return;}
-                XposedHelpers.setAdditionalInstanceField(decor,"marketlite.ui",true);
+                if(ViewAccess.marked(decor,ViewAccess.Mark.ACTIVITY_DECOR)){safeScan(decor);return;}
+                ViewAccess.mark(decor,ViewAccess.Mark.ACTIVITY_DECOR,true);
                 decor.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener(){
                     boolean pending;
                     @Override public void onGlobalLayout(){
@@ -131,34 +327,36 @@ final class PresentationFilter {
         {
             try {
                 Class<?> cls=Class.forName("com.xiaomi.market.business_ui.search.NativeSearchGuideFragment",false,loader);
-                try{XposedHelpers.findAndHookMethod(cls,"onViewCreated",View.class,android.os.Bundle.class,new XC_MethodHook(){
-                    @Override protected void afterHookedMethod(MethodHookParam p){if(p.args[0] instanceof View){View root=(View)p.args[0];XposedHelpers.setAdditionalInstanceField(root,"marketlite.searchGuide",true);safeScan(root);}}
-                });}catch(Exception | LinkageError e){XposedBridge.log("MarketLite: search footer view not matched");}
-                for(Method m:cls.getDeclaredMethods()) if(m.getName().equals("parseResponseData") && m.getReturnType()==List.class){
-                    XposedBridge.hookMethod(m,new XC_MethodHook(){
-                        @Override protected void afterHookedMethod(MethodHookParam p){
-                            if(!settings.flags[ConfigProvider.SEARCH_HISTORY_ONLY]||!(p.getResult() instanceof List))return;
-                            List<?> result=(List<?>)p.getResult();List<Object> history=new ArrayList<>();
-                            for(Object item:result) if(item!=null && item.getClass().getSimpleName().equals("SearchHistoryComponent"))history.add(item);
-                            p.setResult(history);
-                        }
-                    });
-                    XposedBridge.log("MarketLite attached: search guide history filter");
-                }
-            }catch(Exception | LinkageError e){XposedBridge.log("MarketLite: search guide not matched");}
+                try{HookRuntime.findAndHookMethod(cls,"onViewCreated",View.class,android.os.Bundle.class,new HookRuntime.Callback(){
+                    @Override protected void after(HookRuntime.Call p){if(!p.hasThrowable()&&p.args[0] instanceof View){View root=(View)p.args[0];ViewAccess.mark(root,ViewAccess.Mark.SEARCH_GUIDE,true);safeScan(root);}}
+                });}catch(Exception | LinkageError e){HookRuntime.log("MarketLite: search footer view not matched");}
+                Class<?> historyType=Class.forName("com.xiaomi.market.common.component.componentbeans.SearchHistoryComponent",false,loader);
+                Method parse=cls.getDeclaredMethod("parseResponseData",org.json.JSONObject.class,boolean.class);
+                if(parse.getReturnType()!=List.class||java.lang.reflect.Modifier.isStatic(parse.getModifiers()))throw new NoSuchMethodException("search history shape");
+                HookRuntime.hook(parse,new HookRuntime.Callback(){
+                    @Override protected void after(HookRuntime.Call p){
+                        if(p.hasThrowable()||!settings.flags[ConfigProvider.SEARCH_HISTORY_ONLY]||!(p.getResult() instanceof List))return;
+                        List<?> result=(List<?>)p.getResult();List<Object> history=new ArrayList<>();
+                        for(Object item:result)if(item!=null&&item.getClass()==historyType)history.add(item);
+                        p.setResult(history);
+                    }
+                });
+                HookRuntime.log("MarketLite attached: search guide history filter");
+            }catch(Exception | LinkageError e){HookRuntime.log("MarketLite: search guide not matched");}
         }
     }
     private boolean homeCustomized(){if(layoutFault)return false;if(!SettingsPolicy.DEFAULT_ORDER.equals(order))return true;for(int i=ConfigProvider.HOME_FIRST;i<ConfigProvider.HOME_FIRST+SettingsPolicy.HOME_COUNT;i++)if(flags[i])return true;return false;}
     private boolean skipLongTransition(Object pager,int target){
-        if(!homeCustomized()||!Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(pager,"marketlite.homePager")))return false;
-        try{int current=(Integer)XposedHelpers.callMethod(pager,"getCurrentItem");return current!=target&&(Math.abs(current-target)>1||!SettingsPolicy.DEFAULT_ORDER.equals(order));}catch(Exception e){return false;}
+        if(!homeCustomized()||!ViewAccess.marked(pager,ViewAccess.Mark.HOME_PAGER))return false;
+        int current=access.pager.currentItem(pager);
+        return current>=0&&target>=0&&current!=target&&(Math.abs(current-target)>1||!SettingsPolicy.DEFAULT_ORDER.equals(order));
     }
     private void installHomeTransitions(ClassLoader loader){
         try{Class<?> pager=Class.forName("androidx.viewpager.widget.OriginalViewPager",false,loader);
-            XposedHelpers.findAndHookMethod(pager,"setCurrentItem",int.class,new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p){int target=(Integer)p.args[0];if(skipLongTransition(p.thisObject,target)){XposedHelpers.callMethod(p.thisObject,"setCurrentItem",target,false);p.setResult(null);}}});
-            XposedHelpers.findAndHookMethod(pager,"setCurrentItem",int.class,boolean.class,new XC_MethodHook(){@Override protected void beforeHookedMethod(MethodHookParam p){if((Boolean)p.args[1]&&skipLongTransition(p.thisObject,(Integer)p.args[0]))p.args[1]=false;}});
-            XposedBridge.log("MarketLite attached: compact home transitions");
-        }catch(Exception | LinkageError e){XposedBridge.log("MarketLite: home transition not matched");}
+            HookRuntime.findAndHookMethod(pager,"setCurrentItem",int.class,new HookRuntime.Callback(){@Override protected void before(HookRuntime.Call p){int target=(Integer)p.args[0];if(skipLongTransition(p.thisObject,target)&&access.pager.selectWithoutAnimation(p.thisObject,target))p.setResult(null);}});
+            HookRuntime.findAndHookMethod(pager,"setCurrentItem",int.class,boolean.class,new HookRuntime.Callback(){@Override protected void before(HookRuntime.Call p){if((Boolean)p.args[1]&&skipLongTransition(p.thisObject,(Integer)p.args[0]))p.args[1]=false;}});
+            HookRuntime.log("MarketLite attached: compact home transitions");
+        }catch(Exception | LinkageError e){HookRuntime.log("MarketLite: home transition not matched");}
     }
     private static final class MineBinding {
         final java.lang.ref.WeakReference<Object> adapter;
@@ -166,33 +364,50 @@ final class PresentationFilter {
         List<?> applied;boolean pending;
         MineBinding(Object adapter,List<?> data){this.adapter=new java.lang.ref.WeakReference<>(adapter);original=new ArrayList<>(data);applied=new ArrayList<>(data);}
     }
-    private static int mineIndex(Object item){
-        if(item==null)return -1;String type=item.getClass().getSimpleName();if(!type.equals("StandardProductMenuBean")&&!type.equals("MineAppToolsBean")&&!type.equals("MineGridMenuBean"))return -1;
-        try{String label=(String)XposedHelpers.callMethod(item,"getName");for(int i=0;i<ConfigProvider.MINE_LABELS.length;i++)if(ConfigProvider.MINE_LABELS[i].equals(label))return i;}catch(Exception ignored){}return -1;
+    private int mineIndex(Object item){
+        String label=access.mine.name(item);if(label==null)return -1;
+        for(int i=0;i<ConfigProvider.MINE_LABELS.length;i++)if(ConfigProvider.MINE_LABELS[i].equals(label))return i;
+        return -1;
     }
     private List<Object> visibleMineItems(List<?> original){List<Object> result=new ArrayList<>();for(Object item:original){int index=mineIndex(item);if(layoutFault||index<0||!flags[ConfigProvider.MINE_FLAGS[index]])result.add(item);}return result;}
     private boolean anyMineHidden(){if(layoutFault)return false;for(int index:ConfigProvider.MINE_FLAGS)if(flags[index])return true;return false;}
     private boolean allMineHidden(){for(int index:ConfigProvider.MINE_FLAGS)if(!flags[index])return false;return true;}
-    private void updateMineGrid(View grid,List<?> visible){if(visible.isEmpty()){if(changeVisibility(grid,View.GONE))XposedBridge.log("MarketLite UI: hidden empty mine shortcuts card");}else{OriginalView state=changedViews.remove(grid);if(state!=null)state.restore(grid);}}
-    private void reconcileMineGrid(View grid){
-        if(!anyMineHidden()&&!mineBindings.containsKey(grid))return;
+    private void releaseMineView(View v){OriginalView state=changedViews.remove(v);if(state!=null)state.restore(v);}
+    private void updateMineGrid(View grid,List<?> visible){if(visible.isEmpty()){if(changeVisibility(grid,View.GONE))HookRuntime.log("MarketLite UI: hidden empty mine shortcuts card");}else releaseMineView(grid);}
+    // True only when the host adapter already contains the verified, filtered empty list.
+    private boolean reconcileMineGrid(View grid){
+        if(!anyMineHidden()&&!mineBindings.containsKey(grid))return false;
         try{
-            Object adapter=XposedHelpers.getObjectField(grid,"adapter");if(adapter==null)return;Object raw=XposedHelpers.callMethod(adapter,"getData");if(!(raw instanceof List))return;
-            List<?> current=new ArrayList<>((List<?>)raw);MineBinding binding=mineBindings.get(grid);
+            Object adapter=access.mine.adapter(grid);List<?> raw=access.mine.data(adapter);
+            if(raw==null){releaseMineView(grid);return false;}
+            List<?> current=new ArrayList<>(raw);MineBinding binding=mineBindings.get(grid);
             if(binding==null||binding.adapter.get()!=adapter||!binding.applied.equals(current)){
-                boolean known=false;for(Object item:current)if(mineIndex(item)>=0){known=true;break;}if(!known)return;
+                boolean known=false;for(Object item:current)if(mineIndex(item)>=0){known=true;break;}
+                if(!known){mineBindings.remove(grid);releaseMineView(grid);return false;}
                 binding=new MineBinding(adapter,current);mineBindings.put(grid,binding);
             }
-            List<Object> visible=visibleMineItems(binding.original);updateMineGrid(grid,visible);
-            if(current.equals(visible)||binding.pending)return;
+            List<Object> visible=visibleMineItems(binding.original);
+            if(current.equals(visible)){updateMineGrid(grid,visible);return visible.isEmpty();}
+            if(binding.pending)return false;
             final MineBinding target=binding;target.pending=true;
-            grid.post(()->{try{if(mineBindings.get(grid)!=target||XposedHelpers.getObjectField(grid,"adapter")!=adapter)return;List<Object> next=visibleMineItems(target.original);target.applied=new ArrayList<>(next);XposedHelpers.callMethod(adapter,"setDataList",next);updateMineGrid(grid,next);XposedBridge.log("MarketLite UI: mine shortcuts "+target.original.size()+" -> "+next.size());}catch(Exception e){XposedBridge.log("MarketLite: mine shortcut refresh unavailable");}finally{target.pending=false;}});
-        }catch(Exception e){if(observed.add("mine adapter unavailable"))XposedBridge.log("MarketLite: mine adapter unavailable");}
+            if(!grid.post(()->{try{
+                if(mineBindings.get(grid)!=target||access.mine.adapter(grid)!=adapter)return;
+                List<?> latest=access.mine.data(adapter);
+                if(latest==null||!target.applied.equals(latest))return; // Don't overwrite a newer host bind.
+                List<Object> next=visibleMineItems(target.original);
+                if(latest.equals(next)){updateMineGrid(grid,next);return;} // Settings changed while queued; no redundant host call.
+                if(!access.mine.replace(adapter,next)){mineRefreshUnavailable();return;}
+                target.applied=new ArrayList<>(next);updateMineGrid(grid,next);
+                HookRuntime.log("MarketLite UI: mine shortcuts "+target.original.size()+" -> "+next.size());
+            }catch(Exception | LinkageError e){mineRefreshUnavailable();}finally{target.pending=false;}}))target.pending=false;
+        }catch(Exception | LinkageError e){if(observed.add("mine adapter unavailable"))HookRuntime.log("MarketLite: mine adapter unavailable");}
+        return false;
     }
+    private void mineRefreshUnavailable(){if(observed.add("mine shortcut refresh unavailable"))HookRuntime.log("MarketLite: mine shortcut refresh unavailable");}
     private void installMineItemFallback(ClassLoader loader){
         try{Class<?> view=Class.forName("com.xiaomi.market.common.component.mine_middle.MineMiddleAppManagerItemView",false,loader);Class<?> context=Class.forName("com.xiaomi.market.common.component.base.INativeFragmentContext",false,loader);Class<?> bean=Class.forName("com.xiaomi.market.common.component.componentbeans.BaseNativeBean",false,loader);
-            XposedHelpers.findAndHookMethod(view,"onBindData",context,bean,int.class,new XC_MethodHook(){@Override protected void afterHookedMethod(MethodHookParam p){if(p.thisObject instanceof View)applyMineItem((View)p.thisObject);}});
-        }catch(Exception | LinkageError e){XposedBridge.log("MarketLite: mine item fallback unavailable");}
+            HookRuntime.findAndHookMethod(view,"onBindData",context,bean,int.class,new HookRuntime.Callback(){@Override protected void after(HookRuntime.Call p){if(!p.hasThrowable()&&p.thisObject instanceof View)applyMineItem((View)p.thisObject);}});
+        }catch(Exception | LinkageError e){HookRuntime.log("MarketLite: mine item fallback unavailable");}
     }
     private void applyMineItem(View v){
         int index=-1;for(int i=0;i<ConfigProvider.MINE_LABELS.length;i++)if(text(v,ConfigProvider.MINE_LABELS[i])){index=i;break;}
@@ -204,31 +419,31 @@ final class PresentationFilter {
         try{
             Class<?> base=Class.forName("com.xiaomi.market.common.component.pager.BasePagerTabContainer",false,loader);
             Class<?> pager=Class.forName("com.xiaomi.market.common.component.pager.PagerTabContainer",false,loader);
-            XposedHelpers.findAndHookMethod(pager,"performDraw",int.class,float.class,float.class,int.class,float.class,android.graphics.Paint.class,android.graphics.Canvas.class,new XC_MethodHook(){
-                @Override protected void beforeHookedMethod(MethodHookParam p){
+            HookRuntime.findAndHookMethod(pager,"performDraw",int.class,float.class,float.class,int.class,float.class,android.graphics.Paint.class,android.graphics.Canvas.class,new HookRuntime.Callback(){
+                @Override protected void before(HookRuntime.Call p){
                     if(!(p.thisObject instanceof View)||!inside((View)p.thisObject,"sticky_header_wrapper"))return;
-                    float offset=indicatorOffset(p.thisObject,XposedHelpers.getIntField(p.thisObject,"currentPosition"),XposedHelpers.getFloatField(p.thisObject,"currentPositionOffset"));if(offset==0)return;
+                    float offset=indicatorOffset(p.thisObject,access.pager.position(p.thisObject),access.pager.offset(p.thisObject));if(offset==0)return;
                     android.graphics.Canvas canvas=(android.graphics.Canvas)p.args[6];p.setObjectExtra("marketlite.indicatorSave",canvas.save());canvas.translate(offset,0);
                 }
-                @Override protected void afterHookedMethod(MethodHookParam p){Object saved=p.getObjectExtra("marketlite.indicatorSave");if(saved instanceof Integer)((android.graphics.Canvas)p.args[6]).restoreToCount((Integer)saved);}
+                @Override protected void after(HookRuntime.Call p){Object saved=p.getObjectExtra("marketlite.indicatorSave");if(saved instanceof Integer)((android.graphics.Canvas)p.args[6]).restoreToCount((Integer)saved);}
             });
-            XposedHelpers.findAndHookMethod(base,"getIndicatorPos",int.class,float.class,new XC_MethodHook(){
-                @Override protected void afterHookedMethod(MethodHookParam p){if(p.thisObject instanceof View&&inside((View)p.thisObject,"sticky_header_wrapper")&&p.getResult() instanceof android.graphics.Rect){float offset=indicatorOffset(p.thisObject,(Integer)p.args[0],(Float)p.args[1]);if(offset!=0){android.graphics.Rect rect=new android.graphics.Rect((android.graphics.Rect)p.getResult());rect.offset(Math.round(offset),0);p.setResult(rect);}}}
+            HookRuntime.findAndHookMethod(base,"getIndicatorPos",int.class,float.class,new HookRuntime.Callback(){
+                @Override protected void after(HookRuntime.Call p){if(p.thisObject instanceof View&&inside((View)p.thisObject,"sticky_header_wrapper")&&p.getResult() instanceof android.graphics.Rect){float offset=indicatorOffset(p.thisObject,(Integer)p.args[0],(Float)p.args[1]);if(offset!=0){android.graphics.Rect rect=new android.graphics.Rect((android.graphics.Rect)p.getResult());rect.offset(Math.round(offset),0);p.setResult(rect);}}}
             });
-            XposedHelpers.findAndHookMethod(base,"scrollTab",int.class,float.class,new XC_MethodHook(){
-                @Override protected void beforeHookedMethod(MethodHookParam p){if(homeTabsFit(p.thisObject)){View pager=(View)p.thisObject;if(pager.getScrollX()!=0)pager.scrollTo(0,pager.getScrollY());p.setResult(null);}}
+            HookRuntime.findAndHookMethod(base,"scrollTab",int.class,float.class,new HookRuntime.Callback(){
+                @Override protected void before(HookRuntime.Call p){if(homeTabsFit(p.thisObject)){View pager=(View)p.thisObject;if(pager.getScrollX()!=0)pager.scrollTo(0,pager.getScrollY());p.setResult(null);}}
             });
-            XposedHelpers.findAndHookMethod(android.widget.HorizontalScrollView.class,"scrollTo",int.class,int.class,new XC_MethodHook(){
-                @Override protected void beforeHookedMethod(MethodHookParam p){if(homeTabsFit(p.thisObject))p.args[0]=0;}
+            HookRuntime.findAndHookMethod(android.widget.HorizontalScrollView.class,"scrollTo",int.class,int.class,new HookRuntime.Callback(){
+                @Override protected void before(HookRuntime.Call p){if(homeTabsFit(p.thisObject))p.args[0]=0;}
             });
-            XposedBridge.log("MarketLite attached: home indicator alignment");
-        }catch(Exception | LinkageError e){XposedBridge.log("MarketLite: home indicator not matched");}
+            HookRuntime.log("MarketLite attached: home indicator alignment");
+        }catch(Exception | LinkageError e){HookRuntime.log("MarketLite: home indicator not matched");}
     }
-    private boolean homeTabsFit(Object pager){return homeCustomized()&&pager instanceof View&&Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(pager,"marketlite.homeTabsFit"))&&inside((View)pager,"sticky_header_wrapper");}
-    private static float indicatorOffset(Object pager,int index,float fraction){
-        try{int count=XposedHelpers.getIntField(pager,"tabCount");if(index<0||index>=count)return 0;
-            View current=(View)XposedHelpers.callMethod(pager,"getTabViewAt",index);if(current==null)return 0;float from=current.getTranslationX();
-            if(fraction>0&&index+1<count){View next=(View)XposedHelpers.callMethod(pager,"getTabViewAt",index+1);if(next!=null)return from*(1-fraction)+next.getTranslationX()*fraction;}
+    private boolean homeTabsFit(Object pager){return homeCustomized()&&pager instanceof View&&ViewAccess.marked(pager,ViewAccess.Mark.HOME_TABS_FIT)&&inside((View)pager,"sticky_header_wrapper");}
+    private float indicatorOffset(Object pager,int index,float fraction){
+        try{int count=access.pager.count(pager);if(index<0||index>=count||Float.isNaN(fraction))return 0;
+            View current=(View)access.pager.tab(pager,index);if(current==null)return 0;float from=current.getTranslationX();
+            if(fraction>0&&index+1<count){View next=(View)access.pager.tab(pager,index+1);if(next!=null)return from*(1-fraction)+next.getTranslationX()*fraction;}
             return from;
         }catch(Exception e){return 0;}
     }
@@ -237,7 +452,7 @@ final class PresentationFilter {
     private static boolean text(View v,String label){if(v instanceof TextView && label.equals(((TextView)v).getText().toString().trim()))return true;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)if(text(g.getChildAt(i),label))return true;}return false;}
     private static boolean isolated(View v,String label,String[] others){if(!text(v,label))return false;for(String other:others)if(!other.equals(label)&&text(v,other))return false;return true;}
     private static boolean inside(View v,String container){for(android.view.ViewParent p=v.getParent();p instanceof View;p=p.getParent())if(id((View)p).equals(container))return true;return false;}
-    private static boolean insideSearchGuide(View v){for(View current=v;current!=null;current=current.getParent() instanceof View?(View)current.getParent():null)if(Boolean.TRUE.equals(XposedHelpers.getAdditionalInstanceField(current,"marketlite.searchGuide")))return true;return false;}
+    private static boolean insideSearchGuide(View v){for(View current=v;current!=null;current=current.getParent() instanceof View?(View)current.getParent():null)if(ViewAccess.marked(current,ViewAccess.Mark.SEARCH_GUIDE))return true;return false;}
     private void applyFeaturedBeforeDraw(View decor){
         if(!flags[ConfigProvider.FEATURED])return;
         if(detailViewId<0){detailViewId=decor.getResources().getIdentifier("detail_pager_tab_bg_layout","id","com.xiaomi.market");pagerViewId=decor.getResources().getIdentifier("pager_tab_container","id","com.xiaomi.market");}
@@ -301,22 +516,30 @@ final class PresentationFilter {
             String[] tabs={"首页","短剧","游戏","小游戏","我的"};
             if(v.getParent() instanceof ViewGroup)bottomTabs((ViewGroup)v.getParent());
             if((flags[ConfigProvider.SHORT_DRAMA]&&isolated(v,"短剧",tabs))||(flags[ConfigProvider.MINI_GAMES]&&isolated(v,"小游戏",tabs))||(flags[ConfigProvider.GAMES]&&isolated(v,"游戏",tabs))){
-                if(v.getVisibility()==View.VISIBLE&&changeVisibility(v,View.INVISIBLE))XposedBridge.log("MarketLite UI: hidden bottom tab");return;
+                if(v.getVisibility()==View.VISIBLE&&changeVisibility(v,View.INVISIBLE))HookRuntime.log("MarketLite UI: hidden bottom tab");return;
             }
         }
         if(flags[ConfigProvider.MINE_RECOMMEND]&&n.equals("mine_ad_container"))hide=true;
-        if((n.equals("mine_middle_menu_container")||n.equals("mine_standard_product_menu_container"))&&v instanceof ViewGroup){ViewGroup menu=(ViewGroup)v;for(int i=0;i<menu.getChildCount();i++){View grid=menu.getChildAt(i);if(grid.getClass().getSimpleName().equals("MineMiddleGridView"))reconcileMineGrid(grid);}if(n.equals("mine_middle_menu_container")&&allMineHidden()&&menu.getChildCount()==1&&menu.getChildAt(0).getClass().getSimpleName().equals("MineMiddleGridView"))hide=true;}
-        if(v.getClass().getSimpleName().equals("MineMiddleAppManagerItemView")&&inside(v,"mine_middle_menu_container"))applyMineItem(v);
+        if((n.equals("mine_middle_menu_container")||n.equals("mine_standard_product_menu_container"))&&v instanceof ViewGroup){
+            ViewGroup menu=(ViewGroup)v;boolean confirmedEmpty=false;
+            for(int i=0;i<menu.getChildCount();i++){View grid=menu.getChildAt(i);
+                if("com.xiaomi.market.common.component.mine_middle.MineMiddleGridView".equals(grid.getClass().getName())&&reconcileMineGrid(grid))confirmedEmpty=true;
+            }
+            if(n.equals("mine_middle_menu_container")){
+                if(allMineHidden()&&menu.getChildCount()==1&&confirmedEmpty)hide=true;else releaseMineView(menu);
+            }
+        }
+        if("com.xiaomi.market.common.component.mine_middle.MineMiddleAppManagerItemView".equals(v.getClass().getName())&&inside(v,"mine_middle_menu_container"))applyMineItem(v);
         // 只精简重复图案；安全状态文字、安装环境风险提示及处理按钮保持原状。
         if(flags[ConfigProvider.SECURITY_COMPACT]&&n.equals("securityStatusIcon")&&inside(v,"mineSecurityView"))hide=true;
-        if(hide){if(changeVisibility(v,View.GONE))XposedBridge.log("MarketLite UI: hidden "+n);return;}
+        if(hide){if(changeVisibility(v,View.GONE))HookRuntime.log("MarketLite UI: hidden "+n);return;}
         if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)scan(g.getChildAt(i));}
     }
     private void collapseAd(View v){
         ViewGroup.LayoutParams lp=v.getLayoutParams();boolean changed=false;
         if(lp!=null){if(lp.height!=0){remember(v).collapsed=true;lp.height=0;changed=true;}if(lp instanceof ViewGroup.MarginLayoutParams){ViewGroup.MarginLayoutParams m=(ViewGroup.MarginLayoutParams)lp;if(m.topMargin!=0||m.bottomMargin!=0){remember(v).collapsed=true;m.topMargin=0;m.bottomMargin=0;changed=true;}}if(changed)v.setLayoutParams(lp);}
         changed|=changeVisibility(v,View.GONE);
-        if(changed)XposedBridge.log("MarketLite UI: collapsed search ad "+id(v));
+        if(changed)HookRuntime.log("MarketLite UI: collapsed search ad "+id(v));
     }
     private OriginalView remember(View v){OriginalView state=changedViews.get(v);if(state==null){state=new OriginalView(v);changedViews.put(v,state);}return state;}
     private boolean changeVisibility(View v,int visibility){if(v.getVisibility()==visibility)return false;OriginalView state=remember(v);state.visibilityChanged=true;state.appliedVisibility=visibility;v.setVisibility(visibility);return true;}
@@ -326,7 +549,7 @@ final class PresentationFilter {
         ViewGroup group=tabRow(pager);View target=null;List<View> remaining=new ArrayList<>();
         for(int i=0;i<group.getChildCount();i++){View tab=group.getChildAt(i);if(tab instanceof TextView&&text(tab,"精选"))target=tab;else if(tab instanceof TextView&&tab.getVisibility()==View.VISIBLE&&((TextView)tab).getText().length()>0)remaining.add(tab);}
         if(target==null)return;
-        if(target.getVisibility()==View.VISIBLE&&changeVisibility(target,View.GONE))XposedBridge.log("MarketLite UI: hidden featured tab only");
+        if(target.getVisibility()==View.VISIBLE&&changeVisibility(target,View.GONE))HookRuntime.log("MarketLite UI: hidden featured tab only");
         if(!(group instanceof android.widget.LinearLayout)||remaining.size()!=2||pager.getWidth()<=0)return;
         int available=pager.getWidth()-group.getPaddingLeft()-group.getPaddingRight();
         for(int i=0;i<group.getChildCount();i++){
@@ -358,6 +581,103 @@ final class PresentationFilter {
         void bounds(int l,int r){if(view.getLeft()!=l)view.offsetLeftAndRight(l-view.getLeft());if(view.getRight()!=r)view.setRight(r);}
         void fit(int l,int width){int r=l+width;bounds(l,r);appliedLeft=l;appliedRight=r;owned=l!=left||r!=right;}
         void restore(){if(owned&&view.getLeft()==appliedLeft&&view.getRight()==appliedRight)bounds(left,right);owned=false;}
+    }
+    /** The bounded witness was matched by AdaptiveLayout. While drawing only read its (at most five)
+     * slots, not the view hierarchy. Validate geometry before the first visibility/position write. */
+    private final class AdaptiveBottom implements android.view.ViewTreeObserver.OnPreDrawListener {
+        String stage="measurement";final AdaptiveBinding owner;final AdaptiveLayout.Bar<View> bar;final ViewGroup row;
+        final PhysicalWidth plate,line;final PhysicalWidth[] sleeves;final PhysicalX[] slots;final PhysicalX overlay;
+        final android.view.ViewParent rowParent,overlayParent;final android.view.ViewParent[] sleeveParents;
+        final int[] xs,widths;int lastFull,lastSpace,lastMask,hidden;AdaptiveLayout.Pack plan;
+        android.view.ViewTreeObserver observer;boolean shield,masked,applied;int originalAccessibility;float previousAlpha;
+        AdaptiveBottom(AdaptiveBinding owner,AdaptiveLayout.Bar<View> bar){
+            this.owner=owner;this.bar=bar;row=(ViewGroup)bar.row;plate=new PhysicalWidth(bar.frame);line=new PhysicalWidth(row);overlay=new PhysicalX(bar.overlay);
+            rowParent=row.getParent();overlayParent=bar.overlay.getParent();sleeves=new PhysicalWidth[bar.sleeves.size()];sleeveParents=new android.view.ViewParent[sleeves.length];
+            for(int i=0;i<sleeves.length;i++){View v=bar.sleeves.get(i);sleeves[i]=new PhysicalWidth(v);sleeveParents[i]=v.getParent();}
+            int n=bar.tabs.size();slots=new PhysicalX[n];xs=new int[n];widths=new int[n];for(int i=0;i<n;i++)slots[i]=new PhysicalX(bar.tabs.get(i).slot);
+        }
+        boolean same(AdaptiveLayout.Bar<View> next){
+            if(next==null||next.row!=row||next.frame!=bar.frame||next.overlay!=bar.overlay||next.tabs.size()!=slots.length||next.sleeves.size()!=sleeves.length)return false;
+            for(int i=0;i<sleeves.length;i++)if(sleeves[i].view!=next.sleeves.get(i))return false;
+            for(int i=0;i<slots.length;i++){AdaptiveLayout.Tab<View> a=bar.tabs.get(i),b=next.tabs.get(i);if(a.slot!=b.slot||a.button!=b.button||a.title!=b.title||a.icon!=b.icon||a.index!=b.index||!a.label.equals(b.label)||!a.titleId.equals(b.titleId)||!a.iconId.equals(b.iconId))return false;}
+            return true;
+        }
+        void listen(){if(observer==null){observer=row.getViewTreeObserver();observer.addOnPreDrawListener(this);}}
+        @Override public boolean onPreDraw(){
+            if(owner.bottom==this)try{if(!align())owner.releaseBottom();}catch(Exception | LinkageError ignored){owner.releaseBottom();}
+            return true;
+        }
+        private boolean coordinates(View v){return v.getTranslationX()==0f&&v.getScaleX()==1f&&v.getRotation()==0f&&v.getScrollX()==0;}
+        private boolean usableButton(AdaptiveLayout.Tab<View> tab){
+            if(!tab.button.isEnabled()||tab.button.getWidth()<=0||tab.button.getHeight()<=0||tab.slot.getAlpha()<=0f)return false;
+            for(View v=tab.button;v!=tab.slot;v=adaptiveTree.parent(v))if(v==null||v.getVisibility()!=View.VISIBLE||v.getAlpha()<=0f)return false;
+            return true;
+        }
+        boolean align(){
+            stage="row or changed parents";if(!owner.root.isAttachedToWindow()||row.getChildCount()!=slots.length||row.hasOnClickListeners()||row.getVisibility()!=View.VISIBLE
+                    ||row.getParent()!=rowParent||bar.overlay.getParent()!=overlayParent||!within(bar.frame,owner.root)||!coordinates(row)||bar.frame.getScrollX()!=0)return false;
+            stage="plate and overlay measurement";plate.capture();line.capture();int full=plate.right-plate.left,ow=bar.overlay.getWidth();
+            if(full<=0||ow<=0||line.left!=0||line.right!=full)return false;
+            stage="decorative wrapper bounds";for(int i=0;i<sleeves.length;i++){PhysicalWidth sleeve=sleeves[i];View v=sleeve.view;sleeve.capture();
+                if(v.getParent()!=sleeveParents[i]||sleeve.left!=0||sleeve.right!=full||!coordinates(v)||v.getPaddingLeft()!=0||v.getPaddingRight()!=0||v.getBackground()!=null||v.getForeground()!=null)return false;}
+            int space=Math.round(8*row.getResources().getDisplayMetrics().density),mask=0,max=0,selected=-1;boolean hiddenSelected=false;
+            stage="button geometry or stale roles";boolean dirty=full!=lastFull||space!=lastSpace||plan==null;
+            for(int i=0;i<slots.length;i++){
+                AdaptiveLayout.Tab<View> tab=bar.tabs.get(i);View v=slots[i].view;int bit=1<<i;
+                if(row.getChildAt(i)!=v||!coordinates(v)||!AdaptiveLayout.liveBottomTab(adaptiveTree,tab)||!usableButton(tab))return false;
+                if(v.getVisibility()!=View.VISIBLE&&((hidden&bit)==0||v.getVisibility()!=View.INVISIBLE))return false;
+                int base=slots[i].base(),w=v.getWidth();if(xs[i]!=base||widths[i]!=w)dirty=true;xs[i]=base;widths[i]=w;max=Math.max(max,w);
+                boolean active=tab.button.isSelected()||v.isSelected()||tab.button.isActivated();
+                if(hideDestination(tab.index)){mask|=bit;hiddenSelected|=active;}else if(active)selected=i;
+            }
+            if(mask==0){stage="no matching enabled destinations";return false;}
+            if(ow>max*1.5f){stage="selection overlay width";return false;}
+            stage="slot bounds or overlap";
+            if(dirty||mask!=lastMask){plan=AdaptiveLayout.pack(full,xs,widths,mask,space);lastFull=full;lastMask=mask;lastSpace=space;}
+            if(plan==null)return false;
+            applied=true;
+            for(int i=0;i<slots.length;i++){
+                int bit=1<<i;View v=slots[i].view;
+                if((mask&bit)!=0){if(v.getVisibility()==View.VISIBLE){hidden|=bit;v.setVisibility(View.INVISIBLE);}slots[i].restore();}
+                else if((hidden&bit)!=0){hidden&=~bit;if(v.getVisibility()==View.INVISIBLE)v.setVisibility(View.VISIBLE);}
+            }
+            // Consume touches in remaining inter-slot padding without ever replacing a native button/listener.
+            if(!row.isClickable()){if(!shield){shield=true;originalAccessibility=row.getImportantForAccessibility();}
+                if(originalAccessibility!=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.setClickable(true);
+            }
+            plate.fit(plate.left+plan.left,plan.width);line.fit(0,plan.width);for(PhysicalWidth sleeve:sleeves)sleeve.fit(0,plan.width);
+            int first=-1,last=-1;
+            for(int i=0;i<slots.length;i++)if((mask&(1<<i))==0){slots[i].move(plan.x[i]);if(first<0||xs[i]<xs[first])first=i;if(last<0||xs[i]>xs[last])last=i;}
+            boolean hideSelection=hiddenSelected&&selected<0;maskOverlay(hideSelection);
+            if(hideSelection){overlay.restore();return true;}
+            float start=compactCenter(first),end=compactCenter(last),raw=overlay.base()+ow*.5f,tx=bar.overlay.getTranslationX(),center;
+            if(selected>=0){
+                center=compactCenter(selected);
+                if(Math.abs(raw-nativeCenter(selected))<=2f)center+=tx*(end-start)/(nativeCenter(last)-nativeCenter(first));
+                else if(Math.abs(raw-center)<=2f)center+=tx;
+            }else{
+                // Native focus/selection animation may be entirely in the overlay's translation.
+                float x=raw+tx;int a=first,b=last;
+                for(int i=0;i<slots.length;i++)if((mask&(1<<i))==0){float c=nativeCenter(i);if(c<=x&&c>nativeCenter(a))a=i;if(c>=x&&c<nativeCenter(b))b=i;}
+                center=a==b?compactCenter(a):compactCenter(a)+(x-nativeCenter(a))*(compactCenter(b)-compactCenter(a))/(nativeCenter(b)-nativeCenter(a));
+            }
+            overlay.move(Math.round(Math.max(start,Math.min(end,center))-ow*.5f-tx));return true;
+        }
+        private float nativeCenter(int i){return xs[i]+widths[i]*.5f;}
+        private float compactCenter(int i){return plan.x[i]+widths[i]*.5f;}
+        private void maskOverlay(boolean hide){
+            float a=bar.overlay.getAlpha();if(hide&&a!=0f){previousAlpha=a;masked=true;bar.overlay.setAlpha(0f);}
+            else if(!hide&&masked){if(a==0f)bar.overlay.setAlpha(previousAlpha);masked=false;}
+        }
+        void close(){
+            if(observer!=null&&observer.isAlive())observer.removeOnPreDrawListener(this);observer=null;
+            for(int i=0;i<slots.length;i++){View v=slots[i].view;if((hidden&(1<<i))!=0&&v.getVisibility()==View.INVISIBLE)v.setVisibility(View.VISIBLE);slots[i].restore();}
+            if(shield){if(row.isClickable()&&!row.hasOnClickListeners())row.setClickable(false);
+                if(row.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_NO)row.setImportantForAccessibility(originalAccessibility);}
+            maskOverlay(false);overlay.restore();line.restore();for(PhysicalWidth sleeve:sleeves)sleeve.restore();plate.restore();
+            if(applied&&row.isAttachedToWindow())row.requestLayout();
+        }
     }
     private final class MiuxCapsule implements android.view.ViewTreeObserver.OnPreDrawListener,View.OnAttachStateChangeListener {
         final ViewGroup frame,row;final View overlay;final PhysicalWidth plate,line;
@@ -500,7 +820,7 @@ final class PresentationFilter {
         if(!home||!mine||matched<2||shown.size()<2||group.getWidth()<=0)return;
         float spacing=Math.min(group.getWidth()/(float)shown.size(),120*group.getResources().getDisplayMetrics().density);
         for(int i=0;i<shown.size();i++){View tab=shown.get(i);float center=group.getWidth()/2f+(i-(shown.size()-1)/2f)*spacing;moveTab(tab,center-tab.getLeft()-tab.getWidth()/2f);}
-        String key="bottom count="+shown.size();if(observed.add(key))XposedBridge.log("MarketLite UI: compact bottom tabs "+shown.size());
+        String key="bottom count="+shown.size();if(observed.add(key))HookRuntime.log("MarketLite UI: compact bottom tabs "+shown.size());
     }
     /** 只恢复模块实际改过且仍是模块设置值的属性，避免覆盖宿主后来更新的状态。 */
     private static final class OriginalView {
@@ -531,11 +851,11 @@ final class PresentationFilter {
     }
     private void homeTabs(ViewGroup group){
         ViewGroup pager=group;
-        try{Object nativePager=XposedHelpers.getObjectField(group,"pager");if(nativePager!=null)XposedHelpers.setAdditionalInstanceField(nativePager,"marketlite.homePager",true);}catch(Exception ignored){}
+        ViewAccess.mark(access.pager.nativePager(group),ViewAccess.Mark.HOME_PAGER,true);
         group=tabRow(group);
-        if(group.getChildCount()<2)return;
+        if(group.getChildCount()<2){ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,false);return;}
         boolean custom=homeCustomized();
-        if(!custom&&startTab==0){XposedHelpers.setAdditionalInstanceField(pager,"marketlite.homeTabsFit",false);return;}
+        if(!custom&&startTab==0){ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,false);return;}
         View[] tabs=new View[8];int[] positions=new int[8];java.util.Arrays.fill(positions,-1);
         List<View> unknown=new ArrayList<>();
         for(int i=0;i<group.getChildCount();i++){
@@ -549,15 +869,15 @@ final class PresentationFilter {
             boolean alternating=true;for(int i=0;i<8;i++)if(i!=3&&positions[i]!=2*i)alternating=false;
             if(alternating){View candidate=group.getChildAt(6);if(unknown.remove(candidate))tabs[3]=candidate;}
         }
-        if(!SettingsPolicy.normalizeOrder(order).equals(order))return;
+        if(!SettingsPolicy.normalizeOrder(order).equals(order)){ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,false);return;}
         StringBuilder found=new StringBuilder();for(int i=0;i<tabs.length;i++)if(tabs[i]!=null)found.append(ConfigProvider.HOME_LABELS[i]).append(',');
-        String detected="home count="+group.getChildCount()+" matched="+found;if(observed.add(detected))XposedBridge.log("MarketLite UI: "+detected);
+        String detected="home count="+group.getChildCount()+" matched="+found;if(observed.add(detected))HookRuntime.log("MarketLite UI: "+detected);
         // 只在八个已知标签全部识别时进行布局重排；未知结构仅处理已确认的单项。
         boolean allMatched=true;for(View tab:tabs)if(tab==null)allMatched=false;
-        if(!allMatched){XposedHelpers.setAdditionalInstanceField(pager,"marketlite.homeTabsFit",false);for(int i=0;i<tabs.length;i++)if(tabs[i]!=null&&flags[ConfigProvider.HOME_FIRST+i])hideTab(tabs[i]);return;}
+        if(!allMatched){ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,false);for(int i=0;i<tabs.length;i++)if(tabs[i]!=null&&flags[ConfigProvider.HOME_FIRST+i])hideTab(tabs[i]);return;}
         int cursor=Integer.MAX_VALUE;Class<?> tabClass=null;
         for(View tab:tabs)if(tab!=null&&tab.getWidth()>0){cursor=Math.min(cursor,tab.getLeft());tabClass=tab.getClass();}
-        if(cursor==Integer.MAX_VALUE)return;
+        if(cursor==Integer.MAX_VALUE){ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,false);return;}
         int gap=tabs[0]!=null&&tabs[1]!=null?Math.max(0,tabs[1].getLeft()-tabs[0].getRight()):0;
         for(int i=0;i<8;i++){
             int j=order.charAt(i)-'0';View tab=tabs[j];if(tab==null)continue;
@@ -568,7 +888,7 @@ final class PresentationFilter {
         if(custom)for(View tab:unknown)if(tab.getClass()==tabClass&&tab.isClickable()&&tab.getVisibility()==View.VISIBLE&&tab.getWidth()>0){moveTab(tab,cursor-tab.getLeft());cursor+=tab.getWidth()+gap;}
         boolean complete=true;for(View tab:tabs)if(tab==null||tab.getWidth()<=0)complete=false;
         boolean fits=custom&&complete&&pager.getWidth()>0&&group.getLeft()+cursor-gap+pager.getPaddingRight()<=pager.getWidth();
-        XposedHelpers.setAdditionalInstanceField(pager,"marketlite.homeTabsFit",fits);
+        ViewAccess.mark(pager,ViewAccess.Mark.HOME_TABS_FIT,fits);
         if(fits&&pager.getScrollX()!=0)pager.scrollTo(0,pager.getScrollY());
     }
 }

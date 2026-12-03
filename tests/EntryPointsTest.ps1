@@ -15,10 +15,12 @@ function Expect-One([string]$path){if($manifest.SelectNodes($path,$ns).Count -ne
 Expect-One "$app/*/$main$launcher"
 Expect-One "$alias/$main$launcher"
 Expect-One "$activity/$main$module"
-Expect-One "$app/meta-data[@a:name='xposedminversion' and @a:value='82']"
-Expect-One "$app/meta-data[@a:name='xposedscope' and @a:resource='@array/module_scope']"
-$scope=New-Object System.Xml.XmlDocument
-$scope.Load((Join-Path $ProjectRoot 'app/src/main/res/values/arrays.xml'))
-$items=$scope.SelectNodes("/resources/string-array[@name='module_scope']/item")
-if($items.Count -ne 1 -or $items[0].InnerText -cne 'com.xiaomi.market'){throw 'Unexpected recommended scope'}
-Write-Output 'EntryPoints: launcher alias, independent module settings entry, legacy API and single recommended scope passed'
+Expect-One "$app/meta-data[@a:name='io.github.marketlite.protocol' and @a:value='api102']"
+if($manifest.SelectNodes("$app/meta-data[starts-with(@a:name,'xposed')]",$ns).Count){throw 'Unexpected legacy manifest metadata'}
+if(Test-Path (Join-Path $ProjectRoot 'app/src/main/assets/xposed_init')){throw 'Modern APK cannot contain a legacy entry'}
+$meta=Join-Path $ProjectRoot 'app/src/main/resources/META-INF/xposed'
+if(([IO.File]::ReadAllText((Join-Path $meta 'java_init.list'))).Trim() -cne 'io.github.marketlite.ModernModule'){throw 'Wrong modern entry'}
+if(([IO.File]::ReadAllText((Join-Path $meta 'scope.list'))).Trim() -cne 'com.xiaomi.market'){throw 'Unexpected modern scope'}
+$properties=ConvertFrom-StringData ([IO.File]::ReadAllText((Join-Path $meta 'module.prop')))
+if($properties.minApiVersion -cne '102' -or $properties.targetApiVersion -cne '102' -or $properties.staticScope -cne 'true' -or $properties.autoHotReload -cne 'false'){throw 'Wrong modern runtime contract'}
+Write-Output 'EntryPoints: API 102 only; launcher and module settings independent; single static scope passed'

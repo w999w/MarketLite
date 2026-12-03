@@ -1,13 +1,91 @@
 plugins { id 'com.android.application' }
+
+// API 102 is published as an AAR, not a JAR. Resolve the original Maven Central
+// artifact, pin it, and put *only its classes.jar* on javac/D8's compile classpath.
+// In particular neither the API classes nor the AAR's manifest/resources are APK inputs.
+def apiAar = configurations.create('libxposedApiAar') {
+    canBeConsumed = false
+    canBeResolved = true
+    transitive = false
+}
+def apiSha256 = '423484a6e1807e7a423c4b88fcd8176d104318259d91791877fed88fe91479d0'
+def apiJar = layout.buildDirectory.file('compile-only/libxposed-102.0.0/classes.jar')
+def extractApi = tasks.register('extractLibxposedApi') {
+    inputs.files(apiAar).withPropertyName('apiAar')
+    inputs.property('sha256', apiSha256)
+    outputs.file(apiJar)
+    doLast {
+        File aar = apiAar.singleFile
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(aar.bytes).encodeHex().toString()
+        if (digest != apiSha256) throw new GradleException("Unexpected SHA-256 for ${aar.name}: ${digest}")
+        File target = apiJar.get().asFile
+        target.parentFile.mkdirs()
+        new java.util.zip.ZipFile(aar).withCloseable { zip ->
+            def entry = zip.getEntry('classes.jar')
+            if (entry == null) throw new GradleException('libxposed AAR has no classes.jar')
+            zip.getInputStream(entry).withCloseable { src -> target.withOutputStream { it << src } }
+        }
+    }
+}
+
+dependencies {
+    libxposedApiAar 'io.github.libxposed:api:102.0.0@aar'
+    compileOnly files(extractApi)
+}
+
+// Never silently sign a release with a new/debug key. CI builds a debug APK only.
+def releaseKey = rootProject.file(providers.gradleProperty('marketLiteKeystore')
+        .orElse(providers.environmentVariable('MARKETLITE_KEYSTORE')).getOrElse('.build-cache/test-signing.jks'))
+def releaseAlias = 'marketlite-test'
+def keyPasswordValue = providers.environmentVariable('MARKETLITE_STORE_PASSWORD').getOrElse('android')
+def expectedSigner = 'cbc060f47c5fa0e9f4a977208b0df9987aaeb1161ed93f1be04de83d43e91a01'
+def verifySigner = tasks.register('verifyMarketLiteReleaseSigner') {
+    doLast {
+        if (!releaseKey.isFile()) throw new GradleException('Set -PmarketLiteKeystore or MARKETLITE_KEYSTORE to the original release keystore.')
+        def store = java.security.KeyStore.getInstance('JKS')
+        releaseKey.withInputStream { store.load(it, keyPasswordValue.toCharArray()) }
+        def cert = store.getCertificate(releaseAlias)
+        if (cert == null || java.security.MessageDigest.getInstance('SHA-256').digest(cert.encoded).encodeHex().toString() != expectedSigner) {
+            throw new GradleException('Refusing a release not signed with the historical MarketLite certificate.')
+        }
+    }
+}
+
 android {
     namespace 'io.github.marketlite'
     compileSdk 35
+    buildToolsVersion '35.0.0'
     defaultConfig {
         applicationId 'io.github.w999w.marketlite'
-        minSdk 24
+        minSdk 26
         targetSdk 35
-        versionCode 20
-        versionName '1.3.0'
+        versionCode 21
+        versionName '1.4.0'
+    }
+    // Common app and the single API 102 entry; there is no legacy variant.
+    sourceSets.main.java.srcDir 'src/modern/java'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    // src/main/resources, NOT res/ or assets/. No dependency contributes these files.
+    packaging.resources.merges += 'META-INF/xposed/*'
+    signingConfigs {
+        historicalRelease {
+            storeFile releaseKey
+            storePassword keyPasswordValue
+            keyAlias releaseAlias
+            keyPassword keyPasswordValue
+        }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.historicalRelease }
+    }
+    applicationVariants.all { variant ->
+        if (variant.buildType.name == 'release') {
+            variant.outputs.all { outputFileName = "MarketLite-${variant.versionName}.apk" }
+        }
     }
 }
-dependencies { compileOnly 'de.robv.android.xposed:api:82' }
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach { dependsOn verifySigner }

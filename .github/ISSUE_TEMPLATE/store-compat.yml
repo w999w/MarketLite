@@ -25,14 +25,15 @@ body:
     id: versions
     attributes:
       label: 商店轻享版本、框架名称与版本
-      placeholder: MarketLite 版本 / LSPosed、Vector 或其他框架及版本
+      description: 请注明框架的完整版本或官方发布链接；1.4.0 需框架实现 libxposed API 102。
+      placeholder: MarketLite 版本 / 框架名称、版本及发布链接
     validations:
       required: true
   - type: textarea
     id: setup
     attributes:
       label: 连接状态、作用域和相关开关
-      description: 是否选中 com.xiaomi.market、是否重启商店、首页显示的连接和适配状态，以及相关设置。
+      description: 是否选中 com.xiaomi.market、是否重启商店、首页显示的连接状态和商店报告的 API 入口；仅缺少商店设置按钮，还是去广告等功能也无效？
     validations:
       required: true
   - type: textarea

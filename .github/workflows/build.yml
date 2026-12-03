@@ -1,7 +1,9 @@
-name: Build APK
+name: Build API 102 APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,8 +16,48 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - run: gradle :app:assembleDebug
+      # The release identity is not available to CI. Never distribute this as the release APK.
+      - run: gradle :app:assembleDebug --stacktrace
+      - name: Verify packaged API 102 contract
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, tempfile, zipfile
+          apk = 'app/build/outputs/apk/debug/app-debug.apk'
+          tools = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/35.0.0'
+          expected = {
+              'java_init.list': ['io.github.marketlite.ModernModule'],
+              'scope.list': ['com.xiaomi.market'],
+              'module.prop': ['minApiVersion=102', 'targetApiVersion=102', 'staticScope=true', 'autoHotReload=false'],
+          }
+          prefix = 'META-INF/xposed/'
+          classes = set()
+          with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as tmp:
+              names = archive.namelist()
+              assert 'assets/xposed_init' not in names, 'legacy loader packaged'
+              assert sorted(n for n in names if n.startswith(prefix) and not n.endswith('/')) == sorted(prefix+n for n in expected)
+              for name, lines in expected.items():
+                  assert sorted(archive.read(prefix+name).decode('utf-8').strip().splitlines()) == sorted(lines), name
+              for name in names:
+                  if not re.fullmatch(r'classes(?:[0-9]+)?\.dex', name): continue
+                  dex = pathlib.Path(tmp) / name
+                  dex.write_bytes(archive.read(name))
+                  dump = subprocess.check_output([tools/'dexdump', dex], text=True, errors='replace')
+                  classes.update(re.findall(r"(?m)^\s*Class descriptor\s*:\s*'([^']+)'", dump))
+          assert 'Lio/github/marketlite/ModernModule;' in classes, 'missing module implementation'
+          assert not any(c.startswith(('Lde/robv/android/xposed/', 'Lio/github/libxposed/')) or
+                         re.match(r'Lio/github/marketlite/LegacyModule[;$]', c) for c in classes), 'bundled framework or legacy implementation'
+          badging = subprocess.check_output([tools/'aapt2', 'dump', 'badging', apk], text=True)
+          assert all(field in badging for field in ["package: name='io.github.w999w.marketlite'", "minSdkVersion:'26'", "targetSdkVersion:'35'"]), badging
+          manifest = subprocess.check_output([tools/'aapt2', 'dump', 'xmltree', apk, '--file', 'AndroidManifest.xml'], text=True)
+          assert all(v in manifest for v in ['io.github.marketlite.protocol', 'api102', 'io.github.marketlite.LauncherAlias',
+                     'io.github.marketlite.MainActivity', 'de.robv.android.xposed.category.MODULE_SETTINGS',
+                     'android.intent.category.LAUNCHER', 'io.github.marketlite.ConfigProvider', 'io.github.w999w.marketlite.settings'])
+          assert not any('"'+v+'"' in manifest for v in ['xposedmodule', 'xposeddescription', 'xposedminversion', 'xposedscope'])
+          print('APK contains only modern discovery metadata and the expected entry; API classes are compile-only.')
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: MarketLite-debug
+          name: MarketLite-api102-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

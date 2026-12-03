@@ -1,39 +1,156 @@
-param([ValidateNotNullOrEmpty()][string]$DependencyCache)
-
+# Windows, JDK 17+, no Gradle required. The supplied cache is always read-only.
+# .\build-local.ps1 -DependencyCache 'E:\AI Project\ChatGPT\MarketLite\.build-cache' -Offline
+[CmdletBinding()]
+param(
+    [ValidateNotNullOrEmpty()][string]$DependencyCache = $(if ($env:MARKETLITE_DEPENDENCY_CACHE) { $env:MARKETLITE_DEPENDENCY_CACHE } else { Join-Path $PSScriptRoot '.build-cache' }),
+    [string]$JavaHome = $env:JAVA_HOME,
+    [switch]$Offline
+)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = $PSScriptRoot
-$localCache = Join-Path $root '.build-cache'
-$useSuppliedCache = $PSBoundParameters.ContainsKey('DependencyCache')
-# An explicitly supplied dependency cache is read-only, including its signing key.
-$cache = if ($useSuppliedCache) { (Resolve-Path -LiteralPath $DependencyCache).ProviderPath } else { $localCache }
+$src = Join-Path $root 'app/src/main'
+$cache = (Resolve-Path -LiteralPath $DependencyCache).ProviderPath
 $key = Join-Path $cache 'test-signing.jks'
-if ($useSuppliedCache -and -not (Test-Path -LiteralPath $key -PathType Leaf)) {
-    throw "Dependency cache has no test-signing.jks: $cache. Refusing to generate a replacement key."
+if (!(Test-Path -LiteralPath $key -PathType Leaf)) { throw "Original signing keystore missing: $key. Will not create a new signing identity." }
+if (Test-Path -LiteralPath (Join-Path $src 'assets/xposed_init')) { throw 'Remove the obsolete assets/xposed_init before building an API 102 APK.' }
+
+# Parse only literal fields; fail on a changed DSL rather than publish a stale version.
+$dsl = [IO.File]::ReadAllText((Join-Path $root 'app/build.gradle'))
+function Get-Literal([string]$name) {
+    $pattern = '(?m)^\s*' + [regex]::Escape($name) + "\s+(?:'([^']+)'|([0-9]+))\s*$"
+    $m = [regex]::Matches($dsl, $pattern)
+    if ($m.Count -ne 1) { throw "Expected one literal '$name' in app/build.gradle." }
+    return ($m[0].Groups[1].Value + $m[0].Groups[2].Value)
 }
-$sdk = (Get-ChildItem (Join-Path $cache 'platform') -Recurse -Filter 'android.jar' | Select-Object -First 1).FullName
-$tools = (Get-ChildItem (Join-Path $cache 'tools') -Recurse -Filter 'aapt2.exe' | Select-Object -First 1).Directory.FullName
-$java = 'D:\Environments\Java\jdk-26\bin'
-$out = Join-Path $root 'dist'
-$work = Join-Path $localCache 'work'
-New-Item -ItemType Directory -Force -Path $out,$work,(Join-Path $work 'classes'),(Join-Path $work 'dex') | Out-Null
-function Invoke-Checked($program, [string[]]$arguments) {
+$appId = Get-Literal 'applicationId'
+$versionName = Get-Literal 'versionName'
+$versionCode = Get-Literal 'versionCode'
+$minApi = Get-Literal 'minSdk'
+$targetApi = Get-Literal 'targetSdk'
+$apiHash = Get-Literal 'def apiSha256 ='
+$signerHash = Get-Literal 'def expectedSigner ='
+if ((Get-Literal 'compileSdk') -ne '35' -or (Get-Literal 'buildToolsVersion') -ne '35.0.0') { throw 'Update the pinned Google SDK archives to match Gradle.' }
+
+function JdkTool([string]$tool) {
+    if ($JavaHome) { return (Get-Item -LiteralPath (Join-Path $JavaHome "bin/$tool.exe")).FullName }
+    return (Get-Command "$tool.exe" -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
+function Invoke-Checked([string]$program, [string[]]$arguments) {
     & $program @arguments
-    if ($LASTEXITCODE -ne 0) { throw "Build command failed: $program ($LASTEXITCODE)" }
+    if ($LASTEXITCODE -ne 0) { throw "$program exited with $LASTEXITCODE." }
 }
-$src = Join-Path $root 'app\src\main'
-$api = Join-Path $cache 'xposed.jar'
-$sources = @(Get-ChildItem "$src\java" -Recurse -Filter '*.java' | ForEach-Object FullName)
-Invoke-Checked (Join-Path $java 'javac.exe') (@('--release','8','-encoding','UTF-8','-classpath',"$sdk;$api",'-d',"$work\classes") + $sources)
-Invoke-Checked (Join-Path $java 'jar.exe') @('cf',"$work\code.jar",'-C',"$work\classes",'.')
-Invoke-Checked (Join-Path $java 'java.exe') @('-cp',"$tools\lib\d8.jar",'com.android.tools.r8.D8','--min-api','24','--lib',$sdk,'--classpath',$api,'--output',"$work\dex", "$work\code.jar")
-Invoke-Checked (Join-Path $tools 'aapt2.exe') @('compile','--dir',"$src\res",'-o',"$work\resources.zip")
-Invoke-Checked (Join-Path $tools 'aapt2.exe') @('link','-o',"$work\unsigned.apk",'-I',$sdk,'--manifest',"$src\AndroidManifest.xml",'-A',"$src\assets",'--rename-manifest-package','io.github.w999w.marketlite','--min-sdk-version','24','--target-sdk-version','35','--version-code','20','--version-name','1.3.0',"$work\resources.zip")
-Invoke-Checked (Join-Path $java 'jar.exe') @('uf',"$work\unsigned.apk",'-C',"$work\dex",'classes.dex')
-Invoke-Checked (Join-Path $tools 'zipalign.exe') @('-f','4',"$work\unsigned.apk", "$work\aligned.apk")
-if (-not $useSuppliedCache -and -not (Test-Path -LiteralPath $key -PathType Leaf)) {
-    Invoke-Checked (Join-Path $java 'keytool.exe') @('-genkeypair','-keystore',$key,'-storepass','android','-keypass','android','-alias','marketlite-test','-dname','CN=MarketLite Test','-keyalg','RSA','-keysize','2048','-validity','3650','-storetype','JKS')
+$javac = JdkTool 'javac'
+$java = JdkTool 'java'
+$jdk = Invoke-Checked $javac @('-version')
+if ($jdk -notmatch 'javac\s+(\d+)' -or [int]$Matches[1] -lt 17) { throw 'The API 102 classes require JDK 17 or later. Set -JavaHome or JAVA_HOME.' }
+
+# Use SHA-256-pinned vendor archives, not the first executable found in an
+# arbitrarily extracted SDK. A missing archive may be fetched only into this run's
+# private work directory. In offline mode nothing is downloaded.
+function Get-VerifiedArchive([string]$name, [string]$url, [string]$hash) {
+    $file = Join-Path $cache $name
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+        if ($Offline) { throw "Offline cache is missing $name ($url, SHA-256 $hash)." }
+        $file = Join-Path $work $name
+        Write-Host "Downloading $url"
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file -TimeoutSec 180
+    }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+    if ($actual -ne $hash) { throw "SHA-256 mismatch for $name. Expected $hash; got $actual. Refusing to execute or package it." }
+    return $file
 }
-$apk = Join-Path $out 'MarketLite-1.3.0.apk'
-Invoke-Checked (Join-Path $java 'java.exe') @('-jar',"$tools\lib\apksigner.jar",'sign','--ks',$key,'--ks-pass','pass:android','--key-pass','pass:android','--ks-key-alias','marketlite-test','--out',$apk,"$work\aligned.apk")
-Invoke-Checked (Join-Path $java 'java.exe') @('-jar',"$tools\lib\apksigner.jar",'verify','--verbose',$apk)
-Get-FileHash -Algorithm SHA256 -LiteralPath $apk
+function Expand-Members([string]$archive, [string[]]$members, [string]$destination) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        foreach ($name in $members) {
+            $entry = $zip.GetEntry($name)
+            if ($null -eq $entry) { throw "Missing entry '$name' in $archive" }
+            $outFile = Join-Path $destination ([IO.Path]::GetFileName($name))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outFile)
+        }
+    } finally { $zip.Dispose() }
+}
+function Add-ApkMember($zip, [string]$file, [string]$name) {
+    if ($null -ne $zip.GetEntry($name)) { throw "Duplicate APK member: $name" }
+    $entry = $zip.CreateEntry($name, [IO.Compression.CompressionLevel]::NoCompression)
+    $entry.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+    $reader = [IO.File]::OpenRead($file)
+    try { $writer = $entry.Open(); try { $reader.CopyTo($writer) } finally { $writer.Dispose() } }
+    finally { $reader.Dispose() }
+}
+
+$scratch = (New-Item -ItemType Directory -Force -Path (Join-Path $root '.build-cache')).FullName
+$lock = [IO.File]::Open((Join-Path $scratch 'build-local.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+$run = 'api102-' + [guid]::NewGuid().ToString('N')
+$work = Join-Path $scratch $run
+try {
+    [void](New-Item -ItemType Directory -Path $work)
+    foreach ($dir in 'sdk','api','classes','dex') { [void](New-Item -ItemType Directory -Path (Join-Path $work $dir)) }
+    $platformZip = Get-VerifiedArchive 'platform.zip' 'https://dl.google.com/android/repository/platform-35_r02.zip' '0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0'
+    $toolsZip = Get-VerifiedArchive 'tools.zip' 'https://dl.google.com/android/repository/build-tools_r35_windows.zip' '5753c679a1b90bcf6fbc9945a2ce39dfb9e74f1df0831a1e1866ae5b594326f0'
+    $aar = Get-VerifiedArchive 'api-102.0.0.aar' 'https://repo.maven.apache.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar' $apiHash
+    $sdk = Join-Path $work 'sdk'
+    Expand-Members $platformZip @('android-35/android.jar') $sdk
+    Expand-Members $toolsZip @('android-15/aapt2.exe','android-15/zipalign.exe','android-15/dexdump.exe','android-15/libwinpthread-1.dll','android-15/lib/d8.jar','android-15/lib/apksigner.jar') $sdk
+    Expand-Members $aar @('classes.jar') (Join-Path $work 'api')
+    $platform = Join-Path $sdk 'android.jar'
+    $apiJar = Join-Path $work 'api/classes.jar'
+    $sources = @(Get-ChildItem -LiteralPath (Join-Path $src 'java'),(Join-Path $root 'app/src/modern/java') -Recurse -File -Filter '*.java' | Sort-Object FullName | ForEach-Object FullName)
+    Invoke-Checked $javac (@('--release','8','-encoding','UTF-8','-proc:none','-classpath',"$platform;$apiJar",'-d',"$work/classes") + $sources)
+    [IO.Compression.ZipFile]::CreateFromDirectory("$work/classes", "$work/program.jar")
+    # Only our own freshly compiled classes are program input. classes.jar stays on --classpath.
+    Invoke-Checked $java @('-cp',"$sdk/d8.jar",'com.android.tools.r8.D8','--release','--min-api',$minApi,'--lib',$platform,'--classpath',$apiJar,'--output',"$work/dex","$work/program.jar")
+    $dexFiles = @(Get-ChildItem -LiteralPath "$work/dex" -File -Filter 'classes*.dex' | Sort-Object Name)
+    $classes = @(foreach ($dex in $dexFiles) {
+        & "$sdk/dexdump.exe" $dex.FullName | Select-String "^\s*Class descriptor\s*:\s*'([^']+)'" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+        if ($LASTEXITCODE -ne 0) { throw 'dexdump failed' }
+    })
+    if ($classes -cnotcontains 'Lio/github/marketlite/ModernModule;' -or ($classes -cmatch '^L(de/robv/android/xposed/|io/github/libxposed/|io/github/marketlite/LegacyModule[;$])')) { throw 'Invalid APK DEX: missing modern entry or bundled legacy/framework classes.' }
+
+    $manifest = New-Object System.Xml.XmlDocument
+    $manifest.Load((Join-Path $src 'AndroidManifest.xml'))
+    $manifest.DocumentElement.SetAttribute('package', $appId) # AGP normally supplies this attribute.
+    $manifest.Save("$work/AndroidManifest.xml")
+    $aapt = Join-Path $sdk 'aapt2.exe'
+    Invoke-Checked $aapt @('compile','--dir',"$src/res",'-o',"$work/resources.zip")
+    $link = @('link','-o',"$work/unsigned.apk",'-I',$platform,'--manifest',"$work/AndroidManifest.xml",'--min-sdk-version',$minApi,'--target-sdk-version',$targetApi,'--version-code',$versionCode,'--version-name',$versionName)
+    if (Test-Path -LiteralPath "$src/assets" -PathType Container) { $link += @('-A',"$src/assets") }
+    Invoke-Checked $aapt ($link + "$work/resources.zip")
+    $resources = Join-Path $src 'resources'
+    $zip = [IO.Compression.ZipFile]::Open("$work/unsigned.apk", 'Update')
+    try {
+        foreach ($dex in $dexFiles) { Add-ApkMember $zip $dex.FullName $dex.Name }
+        foreach ($file in (Get-ChildItem -LiteralPath $resources -Recurse -File | Sort-Object FullName)) {
+            $name = $file.FullName.Substring($resources.Length + 1).Replace('\','/')
+            Add-ApkMember $zip $file.FullName $name
+        }
+        $prefix = 'META-INF/xposed/'
+        $xposed = @($zip.Entries | Where-Object { $_.FullName.StartsWith($prefix) })
+        if ($xposed.Count -ne 3 -or $null -ne $zip.GetEntry('assets/xposed_init')) { throw 'Invalid API 102 metadata set.' }
+        foreach ($name in 'java_init.list','module.prop','scope.list') { if ($null -eq $zip.GetEntry($prefix + $name)) { throw "Missing API 102 metadata: $name" } }
+    } finally { $zip.Dispose() }
+    Invoke-Checked "$sdk/zipalign.exe" @('-f','4',"$work/unsigned.apk","$work/aligned.apk")
+    $signed = Join-Path $work 'signed.apk'
+    $password = if ($env:MARKETLITE_STORE_PASSWORD) { 'env:MARKETLITE_STORE_PASSWORD' } else { 'pass:android' }
+    Invoke-Checked $java @('-jar',"$sdk/apksigner.jar",'sign','--ks',$key,'--ks-key-alias','marketlite-test','--ks-pass',$password,'--key-pass',$password,'--v4-signing-enabled','false','--out',$signed,"$work/aligned.apk")
+    $verify = @(Invoke-Checked $java @('-jar',"$sdk/apksigner.jar",'verify','--verbose','--print-certs',$signed))
+    $identities = @($verify | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
+    if ($identities.Count -ne 1 -or $identities[0] -ine "Signer #1 certificate SHA-256 digest: $signerHash") { throw 'Release signer does not match the historical MarketLite certificate.' }
+    Invoke-Checked "$sdk/zipalign.exe" @('-c','4',$signed)
+    $out = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist')).FullName
+    $apk = Join-Path $out "MarketLite-$versionName.apk"
+    [IO.File]::Copy($signed, $apk, $true)
+    Write-Host "Verified API 102; $appId $versionName ($versionCode); signer SHA-256 $signerHash"
+    Get-FileHash -Algorithm SHA256 -LiteralPath $apk
+} finally {
+    try {
+        # Delete only the per-invocation directory this process created, never an input/cache or sibling build.
+        if (Test-Path -LiteralPath $work) {
+            $expected = [IO.Path]::Combine($scratch, $run)
+            $actual = (Resolve-Path -LiteralPath $work).ProviderPath
+            if ($run -notmatch '^api102-[0-9a-f]{32}$' -or $actual -cne $expected) { throw "Unexpected work path: $actual" }
+            [IO.Directory]::Delete($actual, $true)
+        }
+    } finally { $lock.Dispose() }
+}

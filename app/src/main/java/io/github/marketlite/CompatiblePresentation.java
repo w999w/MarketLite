@@ -10,20 +10,27 @@ import android.os.Looper;
 import android.text.method.SingleLineTransformationMethod;
 import android.text.method.TransformationMethod;
 import android.util.AttributeSet;
+import android.util.LruCache;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.Button;
+import android.widget.CheckedTextView;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
 
-/** Unknown store: listen only for five named XML views. Never search a window, adapter or model. */
+/** Unknown store: nominate a component at XML construction, prove its local structure at attach. */
 final class CompatiblePresentation {
     private final MarketLite.LiveSettings settings;
     private final Set<Binding> attached = Collections.newSetFromMap(new WeakHashMap<Binding, Boolean>());
@@ -32,26 +39,61 @@ final class CompatiblePresentation {
     private boolean[] previousFlags;
     CompatiblePresentation(MarketLite.LiveSettings settings) { this.settings = settings; previousFlags = settings.flags; }
 
-    void install(Application app, ClassLoader loader) {
-        int supported = 0;
-        for (CompatibleLayout rule : CompatibleLayout.RULES) {
+    // Six verified layout entries contain the five roots. Read their current compiled tags once, so
+    // a renamed class can also be hooked when a custom Factory2 bypasses LayoutInflater.createView.
+    private static final String[] LAYOUT_HINTS = { "native_search_top_ad_rich_media_app_view", "native_search_top_ad_hatch_media_app_view",
+            "component_horizontal_hot_words_layout", "component_search_related_recommend_layout", "native_main_search_box_layout", "native_main_search_box_layout_miuix4" };
+    private static final int MAX_XML_EVENTS = 48, MAX_NEW_TYPES = 8;
+
+    private boolean hookConstructor(String name, ClassLoader loader, Set<Class<?>> hooked) {
+        try {
+            Class<?> type = Class.forName(name, false, loader);
+            if (!ViewGroup.class.isAssignableFrom(type) || hooked.contains(type)) return false;
+            Constructor<?> xml = type.getConstructor(Context.class, AttributeSet.class);
+            HookRuntime.hook(xml, new HookRuntime.Callback() {
+                @Override protected void after(HookRuntime.Call p) {
+                    if (!p.hasThrowable() && p.thisObject != null && p.thisObject.getClass() == type) listen((ViewGroup) p.thisObject);
+                }
+            });
+            hooked.add(type);
+            return true;
+        } catch (Exception | LinkageError ignored) { return false; }
+    }
+
+    private int probeLayouts(Resources res, ClassLoader loader, Set<Class<?>> hooked) {
+        Set<String> tried = new HashSet<>(CompatibleLayout.XML_ROOTS);
+        int added = 0;
+        for (String layout : LAYOUT_HINTS) {
             try {
-                Class<?> type = Class.forName(rule.rootClass, false, loader);
-                if (!ViewGroup.class.isAssignableFrom(type)) continue;
-                // Only the public XML-inflation signature, not every constructor or bind method.
-                Constructor<?> xml = type.getConstructor(Context.class, AttributeSet.class);
-                XposedBridge.hookMethod(xml, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        if (p.hasThrowable() || p.thisObject.getClass() != type) return;
-                        ViewGroup view = (ViewGroup) p.thisObject;
-                        view.addOnAttachStateChangeListener(new Binding(view, rule));
+                int file = res.getIdentifier(layout, "layout", MarketVersion.PACKAGE);
+                if (file == 0) continue;
+                try (android.content.res.XmlResourceParser xml = res.getLayout(file)) {
+                    for (int i = 0; i < MAX_XML_EVENTS; i++) {
+                        int event = xml.next();
+                        if (event == android.content.res.XmlResourceParser.END_DOCUMENT) break;
+                        if (event != android.content.res.XmlResourceParser.START_TAG) continue;
+                        String type = xml.getName();
+                        if ("view".equals(type)) type = xml.getAttributeValue(null, "class");
+                        if (type == null || !type.startsWith(CompatibleLayout.STORE) || tried.contains(type)) continue;
+                        int id = xml.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", View.NO_ID);
+                        if (!CompatibleLayout.candidate(new CompatibleLayout.Name(type), tree.id(res, id))) continue;
+                        tried.add(type);
+                        if (hookConstructor(type, loader, hooked)) added++;
+                        if (tried.size() >= CompatibleLayout.XML_ROOTS.size() + MAX_NEW_TYPES) return added;
                     }
-                });
-                supported++;
-            } catch (Exception | LinkageError ignored) { /* Missing/changed XML class: skip this rule only. */ }
+                }
+            } catch (Exception | LinkageError ignored) { /* An absent/unrecognizable layout supplies no candidate. */ }
         }
-        XposedBridge.log("MarketLite: limited presentation profile; XML constructors available: " + supported);
-        // Reconnect/re-read on resume even if the first provider query or observer registration failed.
+        return added;
+    }
+
+    void install(Application app, ClassLoader loader) {
+        Set<Class<?>> hooked = new HashSet<>();
+        for (String name : CompatibleLayout.XML_ROOTS) hookConstructor(name, loader, hooked);
+        int exact = hooked.size(), probed = probeLayouts(app.getResources(), loader, hooked);
+        boolean discovery = installXmlDiscovery(hooked);
+        HookRuntime.log("MarketLite: limited presentation profile; XML constructors available: " + exact
+                + "; layout-discovered constructors: " + probed + "; XML candidate discovery: " + discovery);
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityResumed(Activity a) {
                 if (MarketVersion.PACKAGE.equals(a.getPackageName())) { settings.observe(); settings.refresh(); }
@@ -65,52 +107,106 @@ final class CompatiblePresentation {
         });
     }
 
+    private boolean installXmlDiscovery(Set<Class<?>> exact) {
+        try {
+            Method create;
+            try { // API 29+: the legacy overload delegates to the context-aware implementation.
+                create = LayoutInflater.class.getMethod("createView", Context.class, String.class, String.class, AttributeSet.class);
+            } catch (NoSuchMethodException oldApi) {
+                create = LayoutInflater.class.getMethod("createView", String.class, String.class, AttributeSet.class);
+            }
+            HookRuntime.hook(create, new HookRuntime.Callback() {
+                @Override protected void after(HookRuntime.Call call) {
+                    if (call.hasThrowable() || !(call.getResult() instanceof ViewGroup)) return;
+                    ViewGroup v = (ViewGroup) call.getResult();
+                    Class<?> cls = v.getClass();
+                    // Even when all five old classes still exist, newly named XML views can coexist.
+                    // Exactly one inflation overload: no duplicate for delegates or successful constructor hooks.
+                    if (exact.contains(cls) || !cls.getName().startsWith(CompatibleLayout.STORE)) return;
+                    if (CompatibleLayout.candidate(tree.type(v), tree.id(v))) listen(v);
+                }
+            });
+            return true;
+        } catch (Exception | LinkageError ignored) { return false; } // Exact constructor path stays intact.
+    }
+
+    private void listen(ViewGroup v) {
+        if (MarketVersion.PACKAGE.equals(v.getContext().getPackageName())) v.addOnAttachStateChangeListener(new Binding(v));
+    }
+
     void refresh() {
         boolean[] old = previousFlags, next = settings.flags;
         previousFlags = next;
         if (old[ConfigProvider.SEARCH_AD] == next[ConfigProvider.SEARCH_AD]
                 && old[ConfigProvider.SEARCH_HISTORY_ONLY] == next[ConfigProvider.SEARCH_HISTORY_ONLY]) return;
-        for (Binding binding : new ArrayList<>(attached)) {
-            if (old[binding.flag] != next[binding.flag]) binding.reconcile();
-        }
+        for (Binding binding : new ArrayList<>(attached)) binding.reconcile();
     }
 
     private static final class AndroidTree implements CompatibleLayout.Tree<View> {
-        // Keys are allowlisted resource names, not arbitrary IDs from scrolling content.
-        private final Map<Resources, Map<String, Integer>> ids = new WeakHashMap<>();
-        @Override public boolean is(View v, String type, String id) {
-            if (!type.equals(v.getClass().getName())) return false;
-            if (id == null) return v.getId() == View.NO_ID;
-            Resources res = v.getResources();
-            Map<String, Integer> names = ids.get(res);
-            if (names == null) { names = new HashMap<>(); ids.put(res, names); }
-            Integer expected = names.get(id);
-            if (expected == null) { expected = res.getIdentifier(id, "id", MarketVersion.PACKAGE); names.put(id, expected); }
-            return expected != 0 && v.getId() == expected;
+        private static final String ID_PREFIX = MarketVersion.PACKAGE + ":id/";
+        private static final CompatibleLayout.Name NO_ID = new CompatibleLayout.Name(""), FOREIGN = new CompatibleLayout.Name("!");
+        private final LruCache<Class<?>, CompatibleLayout.Name> types = new LruCache<>(96);
+        private final Map<Resources, LruCache<Integer, CompatibleLayout.Name>> ids = new WeakHashMap<>();
+        @Override public CompatibleLayout.Name type(View v) {
+            Class<?> c = v.getClass();
+            CompatibleLayout.Name n = types.get(c);
+            if (n == null) { n = new CompatibleLayout.Name(c.getName()); types.put(c, n); }
+            return n;
         }
-        @Override public int count(View v) { return v instanceof ViewGroup ? ((ViewGroup) v).getChildCount() : -1; }
+        @Override public CompatibleLayout.Name id(View v) { return id(v.getResources(), v.getId()); }
+        synchronized CompatibleLayout.Name id(Resources res, int id) {
+            if (id == View.NO_ID) return NO_ID;
+            LruCache<Integer, CompatibleLayout.Name> cache = ids.get(res);
+            if (cache == null) { cache = new LruCache<>(192); ids.put(res, cache); }
+            CompatibleLayout.Name n = cache.get(id);
+            if (n == null) {
+                n = FOREIGN;
+                try {
+                    String name = res.getResourceName(id);
+                    if (name.startsWith(ID_PREFIX)) n = new CompatibleLayout.Name(name.substring(ID_PREFIX.length()));
+                } catch (Resources.NotFoundException ignored) { /* Programmatic/foreign IDs supply no evidence. */ }
+                cache.put(id, n);
+            }
+            return n == FOREIGN ? null : n;
+        }
+        @Override public boolean group(View v) { return v instanceof ViewGroup; }
+        @Override public boolean passive(View v) {
+            return !v.isClickable() && !v.hasOnClickListeners() && !v.isLongClickable() && !v.isFocusable()
+                    && v.getContentDescription() == null && v.getImportantForAccessibility() != View.IMPORTANT_FOR_ACCESSIBILITY_YES;
+        }
+        @Override public boolean displayText(View v) {
+            if (!(v instanceof TextView) || v instanceof EditText || v instanceof Button || v instanceof CheckedTextView) return false;
+            TextView t = (TextView) v;
+            TransformationMethod m = t.getTransformationMethod();
+            return !t.onCheckIsTextEditor() && t.getInputType() == android.text.InputType.TYPE_NULL && t.getKeyListener() == null && !t.isTextSelectable() && t.getMovementMethod() == null
+                    && !t.isClickable() && !t.hasOnClickListeners() && !t.isLongClickable()
+                    && (plainLabel(m) || m instanceof SearchLabel);
+        }
+        @Override public int count(View v) {
+            if (!(v instanceof ViewGroup) || v instanceof AdapterView<?> || v instanceof ScrollView || v instanceof HorizontalScrollView
+                    || v instanceof android.webkit.WebView) return -1;
+            // No AndroidX/MIUI compile dependency: even a renamed subclass of a recycler is opaque.
+            Class<?> c = v.getClass();
+            for (int depth = 0; c != ViewGroup.class; c = c.getSuperclass()) {
+                if (c == null || ++depth > 16 || "androidx.recyclerview.widget.RecyclerView".equals(c.getName())
+                        || "miuix.recyclerview.widget.RecyclerView".equals(c.getName()) || "android.support.v7.widget.RecyclerView".equals(c.getName())) return -1;
+            }
+            return ((ViewGroup) v).getChildCount();
+        }
         @Override public View child(View v, int i) { return ((ViewGroup) v).getChildAt(i); }
         @Override public View parent(View v) { return v.getParent() instanceof View ? (View) v.getParent() : null; }
     }
 
     private final class Binding implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
         private final ViewGroup root;
-        private final CompatibleLayout rule;
-        private final int flag;
         private View layoutParent;
         private boolean watching;
         private final CompatibleLayout.HideLease visibility = new CompatibleLayout.HideLease(View.VISIBLE, View.GONE);
-        private TextView first, second;
-        private TransformationMethod mask, originalFirst, originalSecond;
+        private CompatibleLayout.LabelLease<TextView, TransformationMethod> labels;
 
-        Binding(ViewGroup root, CompatibleLayout rule) {
-            this.root = root;
-            this.rule = rule;
-            flag = rule.effect == CompatibleLayout.Effect.SEARCH_AD ? ConfigProvider.SEARCH_AD : ConfigProvider.SEARCH_HISTORY_ONLY;
-        }
-
+        Binding(ViewGroup root) { this.root = root; }
         @Override public void onViewAttachedToWindow(View v) {
-            if (Looper.myLooper() != Looper.getMainLooper() || !MarketVersion.PACKAGE.equals(v.getContext().getPackageName())) return;
+            if (Looper.myLooper() != Looper.getMainLooper()) return;
             attached.add(this);
             reconcile();
         }
@@ -120,15 +216,21 @@ final class CompatiblePresentation {
         @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
             if (watching) reconcile();
         }
-
         void reconcile() {
             try {
-                if (!settings.flags[flag] || !rule.matches(tree, root)) { release(); return; }
-                if (rule.effect == CompatibleLayout.Effect.SEARCH_LABEL) {
-                    if (!maskLabels()) { release(); return; }
-                } else updateVisibility(true);
-                // No global layout, scroll or frame listener. Observe only this component and its
-                // immediate parent (which still lays out when this card is GONE). A check costs <= 5 nodes.
+                boolean[] flags = settings.flags;
+                CompatibleLayout.Match<View> m = CompatibleLayout.select(tree, root,
+                        flags[ConfigProvider.SEARCH_AD], flags[ConfigProvider.SEARCH_HISTORY_ONLY]);
+                if (m == null) { release(); return; }
+                if (m.effect == CompatibleLayout.Effect.SEARCH_LABEL) {
+                    if (visibility.ownsVisibility()) updateVisibility(false);
+                    if (!maskLabels((TextView) m.first, (TextView) m.second)) { release(); return; }
+                } else {
+                    restoreLabels();
+                    updateVisibility(true);
+                }
+                // A GONE component need not lay out. Listen only to this matched component and its
+                // own immediate parent; never enumerate siblings, list contents or a window on scroll/draw.
                 if (!watching) {
                     watching = true;
                     root.addOnLayoutChangeListener(this);
@@ -137,37 +239,15 @@ final class CompatiblePresentation {
                 }
             } catch (Exception | LinkageError e) { release(); }
         }
-
         private void updateVisibility(boolean hide) {
             int current = root.getVisibility(), desired = visibility.next(current, hide);
             if (desired != current) root.setVisibility(desired);
         }
-        private boolean maskLabels() {
-            TextView a = (TextView) root.getChildAt(0), b = (TextView) root.getChildAt(1);
-            if (a.getKeyListener() != null || b.getKeyListener() != null || a.isTextSelectable() || b.isTextSelectable()) return false;
-            if (first == a && second == b) return a.getTransformationMethod() == mask && b.getTransformationMethod() == mask;
-            restoreLabels(); // A recycled switcher can have new children with the very same IDs.
-            TransformationMethod m = a.getTransformationMethod(), n = b.getTransformationMethod();
-            if (!plainLabel(m) || !plainLabel(n)) return false;
-            if (mask == null) mask = new SearchLabel(); // Per owner, so a reparented label cannot be stolen back.
-            first = a; originalFirst = m; second = b; originalSecond = n;
-            a.setTransformationMethod(mask);
-            b.setTransformationMethod(mask);
-            return true;
+        private boolean maskLabels(TextView a, TextView b) {
+            if (labels == null) labels = new CompatibleLayout.LabelLease<>(TRANSFORMS, new SearchLabel());
+            return labels.apply(a, b);
         }
-        private boolean plainLabel(TransformationMethod method) {
-            return method == null || method == SingleLineTransformationMethod.getInstance();
-        }
-        private void restoreLabels() {
-            restoreLabel(first, originalFirst);
-            restoreLabel(second, originalSecond);
-            first = second = null;
-            originalFirst = originalSecond = null;
-        }
-        private void restoreLabel(TextView label, TransformationMethod original) {
-            try { if (label != null && label.getTransformationMethod() == mask) label.setTransformationMethod(original); }
-            catch (Exception | LinkageError ignored) { /* Never propagate a recycled host view's failure. */ }
-        }
+        private void restoreLabels() { if (labels != null) labels.restore(); }
         private void release() {
             if (watching) {
                 watching = false;
@@ -183,6 +263,13 @@ final class CompatiblePresentation {
         }
     }
 
+    private static final CompatibleLayout.Transforms<TextView, TransformationMethod> TRANSFORMS =
+            new CompatibleLayout.Transforms<TextView, TransformationMethod>() {
+                @Override public TransformationMethod get(TextView v) { return v.getTransformationMethod(); }
+                @Override public void set(TextView v, TransformationMethod m) { v.setTransformationMethod(m); }
+                @Override public boolean plain(TransformationMethod m) { return plainLabel(m); }
+            };
+    private static boolean plainLabel(TransformationMethod m) { return m == null || m == SingleLineTransformationMethod.getInstance(); }
     private static final class SearchLabel implements TransformationMethod {
         @Override public CharSequence getTransformation(CharSequence source, View view) { return "搜索应用"; }
         @Override public void onFocusChanged(View view, CharSequence source, boolean focused, int direction, Rect previous) {}
