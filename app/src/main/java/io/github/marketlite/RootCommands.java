@@ -11,7 +11,7 @@ final class RootCommands {
 
     enum Operation {
         CHECK("id -u", 20),
-        STOP_MARKET("am force-stop com.xiaomi.market", 20),
+        STOP_MARKET("am force-stop --user 0 com.xiaomi.market", 20),
         UNINSTALL_QUICK("pm uninstall -k --user 0 " + QUICK_PACKAGE, 30),
         RESTORE_QUICK("cmd package install-existing --user 0 " + QUICK_PACKAGE, 30);
 
@@ -30,10 +30,12 @@ final class RootCommands {
         String details(Operation op) { return "操作："+op.name()+"\n退出状态："+(timedOut?"超时":exitCode)+"\n输出：\n"+output; }
     }
 
+    static boolean primaryUser(){return android.os.Process.myUserHandle().equals(android.os.UserHandle.getUserHandleForUid(0));}
     private RootCommands() {}
 
     /** 仅在后台线程调用。持续排空输出；超时销毁进程，防止 Root 授权或命令卡住 UI。 */
     static Result run(Operation operation) throws Exception {
+        if(operation!=Operation.CHECK&&!primaryUser())return new Result(-1,false,"仅限主用户，未执行命令。");
         Process process=new ProcessBuilder("su", "-c", operation.command).redirectErrorStream(true).start();
         StringBuilder output=new StringBuilder();
         Thread reader=new Thread(()->{

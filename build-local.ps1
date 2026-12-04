@@ -42,8 +42,9 @@ function Invoke-Checked([string]$program, [string[]]$arguments) {
 }
 $javac = JdkTool 'javac'
 $java = JdkTool 'java'
-$jdk = Invoke-Checked $javac @('-version')
-if ($jdk -notmatch 'javac\s+(\d+)' -or [int]$Matches[1] -lt 17) { throw 'The API 102 classes require JDK 17 or later. Set -JavaHome or JAVA_HOME.' }
+function Invoke-ToFile([string]$outputPath,[string]$program,[string[]]$arguments) {
+    Invoke-Checked $java (@('--source','17',"$root/tools/BuildToolOutput.java",$outputPath,$program) + $arguments)
+}
 
 # Use SHA-256-pinned vendor archives, not the first executable found in an
 # arbitrarily extracted SDK. A missing archive may be fetched only into this run's
@@ -86,6 +87,9 @@ $run = 'api102-' + [guid]::NewGuid().ToString('N')
 $work = Join-Path $scratch $run
 try {
     [void](New-Item -ItemType Directory -Path $work)
+    Invoke-ToFile "$work/jdk-version.txt" $javac @('-version')
+    $jdk=[IO.File]::ReadAllText("$work/jdk-version.txt").Trim()
+    if ($jdk -notmatch 'javac\s+(\d+)' -or [int]$Matches[1] -lt 17) { throw 'The API 102 classes require JDK 17 or later. Set -JavaHome or JAVA_HOME.' }
     foreach ($dir in 'sdk','api','classes','dex') { [void](New-Item -ItemType Directory -Path (Join-Path $work $dir)) }
     $platformZip = Get-VerifiedArchive 'platform.zip' 'https://dl.google.com/android/repository/platform-35_r02.zip' '0988cacad01b38a18a47bac14a0695f246bc76c1b06c0eeb8eb0dc825ab0c8e0'
     $toolsZip = Get-VerifiedArchive 'tools.zip' 'https://dl.google.com/android/repository/build-tools_r35_windows.zip' '5753c679a1b90bcf6fbc9945a2ce39dfb9e74f1df0831a1e1866ae5b594326f0'
@@ -102,10 +106,14 @@ try {
     # Only our own freshly compiled classes are program input. classes.jar stays on --classpath.
     Invoke-Checked $java @('-cp',"$sdk/d8.jar",'com.android.tools.r8.D8','--release','--min-api',$minApi,'--lib',$platform,'--classpath',$apiJar,'--output',"$work/dex","$work/program.jar")
     $dexFiles = @(Get-ChildItem -LiteralPath "$work/dex" -File -Filter 'classes*.dex' | Sort-Object Name)
-    $classes = @(foreach ($dex in $dexFiles) {
-        & "$sdk/dexdump.exe" $dex.FullName | Select-String "^\s*Class descriptor\s*:\s*'([^']+)'" | ForEach-Object { $_.Matches[0].Groups[1].Value }
-        if ($LASTEXITCODE -ne 0) { throw 'dexdump failed' }
-    })
+    $classes = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($dex in $dexFiles) {
+        $classDump=Join-Path $work ($dex.Name+'.txt')
+        Invoke-ToFile $classDump "$sdk/dexdump.exe" @($dex.FullName)
+        foreach($line in [IO.File]::ReadLines($classDump)) {
+            if ($line -match "^\s*Class descriptor\s*:\s*'([^']+)'") { $classes.Add($Matches[1]) }
+        }
+    }
     if ($classes -cnotcontains 'Lio/github/marketlite/ModernModule;' -or ($classes -cmatch '^L(de/robv/android/xposed/|io/github/libxposed/|io/github/marketlite/LegacyModule[;$])')) { throw 'Invalid APK DEX: missing modern entry or bundled legacy/framework classes.' }
 
     $manifest = New-Object System.Xml.XmlDocument
@@ -134,7 +142,8 @@ try {
     $signed = Join-Path $work 'signed.apk'
     $password = if ($env:MARKETLITE_STORE_PASSWORD) { 'env:MARKETLITE_STORE_PASSWORD' } else { 'pass:android' }
     Invoke-Checked $java @('-jar',"$sdk/apksigner.jar",'sign','--ks',$key,'--ks-key-alias','marketlite-test','--ks-pass',$password,'--key-pass',$password,'--v4-signing-enabled','false','--out',$signed,"$work/aligned.apk")
-    $verify = @(Invoke-Checked $java @('-jar',"$sdk/apksigner.jar",'verify','--verbose','--print-certs',$signed))
+    Invoke-ToFile "$work/signer.txt" $java @('-jar',"$sdk/apksigner.jar",'verify','--verbose','--print-certs',$signed)
+    $verify=[IO.File]::ReadAllLines("$work/signer.txt")
     $identities = @($verify | Where-Object { $_ -match '^Signer #\d+ certificate SHA-256 digest:' })
     if ($identities.Count -ne 1 -or $identities[0] -ine "Signer #1 certificate SHA-256 digest: $signerHash") { throw 'Release signer does not match the historical MarketLite certificate.' }
     Invoke-Checked "$sdk/zipalign.exe" @('-c','4',$signed)

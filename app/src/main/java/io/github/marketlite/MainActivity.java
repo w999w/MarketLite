@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
     private OfficialPanel officialPanel;
     private enum HomeTarget { SAVED, FRAMEWORK, ROOT }
     private View frameworkCard,rootCard;
-    private TextView moduleNotice,compatibilityVersion,frameworkStatus,frameworkEvidence;
+    private TextView moduleNotice,frameworkStatus,frameworkEvidence;
     private TextView rootStatus,rootNotice,quickStatus,marketStatus,marketVersion,launcherHint;
     private Switch launcherSwitch;
     private SharedPreferences prefs,permissions;
@@ -138,10 +138,7 @@ public final class MainActivity extends Activity {
             marketVersion.setVisibility(market==null?View.GONE:View.VISIBLE);
             if(market!=null)marketVersion.setText(storeBuild(market));
         }
-        if(compatibilityCard!=null){
-            compatibilityCard.setVisibility(unverified?View.VISIBLE:View.GONE);
-            if(unverified&&compatibilityVersion!=null)compatibilityVersion.setText("尚未验证："+storeBuild(market));
-        }
+        if(compatibilityCard!=null)compatibilityCard.setVisibility(unverified?View.VISIBLE:View.GONE);
         if(frameworkStatus!=null){
             frameworkStatus.setText(read?"主进程已读取":"待主进程验证");frameworkStatus.setTextColor(read?ACCENT:MUTED);
             if(readThisBuild){
@@ -161,7 +158,7 @@ public final class MainActivity extends Activity {
         // Configuration is always editable; only the separate privileged tools depend on Root.
         if(rootStatus!=null){rootStatus.setText(probingRoot?"检查中…":rootState==1?"已授权":rootState==0?"验证失败":"未验证");rootStatus.setTextColor(rootState==1?ACCENT:MUTED);}
         if(rootNotice!=null){rootNotice.setText(probingRoot?"正在检查 Root…":rootState==0?"Root 验证失败 · 前往检查 ›":"Root 未验证 · 前往检查 ›");rootNotice.setVisibility(rootState==1&&!probingRoot?View.GONE:View.VISIBLE);}
-        gate(rootActions,rootState==1&&!probingRoot);
+        gate(rootActions,rootState==1&&!probingRoot&&RootCommands.primaryUser());
     }
     private interface RootFinished{void complete(RootCommands.Result result,Throwable failure);}
     private void executeRoot(RootCommands.Operation operation,RootFinished callback){new Thread(()->{RootCommands.Result value=null;Throwable failure=null;try{value=RootCommands.run(operation);}catch(Exception | LinkageError e){failure=e;}final RootCommands.Result result=value;final Throwable error=failure;runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())callback.complete(result,error);});},"marketlite-root-command").start();}
@@ -185,59 +182,53 @@ public final class MainActivity extends Activity {
         s.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{ACCENT,flat?surface:0xfff2f6fd}));
         s.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{flat?selection:0xffaebef7,flat?MUTED:0xff97a5b7}));
     }
-    private void toggle(LinearLayout c,String label,String note,String key){
-        Switch s=settingSwitch(c,label,prefs.getBoolean(key,ConfigProvider.defaultValue(key)));
-        s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,on).apply());description(c,note,location(key));
-    }
-    private Switch visibleToggle(LinearLayout c,String label,String key){
-        Switch s=settingSwitch(c,"显示"+label,!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));
-        s.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());description(c,"开启保留入口，关闭隐藏入口。",location(key));return s;
+    // Local filter flags store true = hide; the positive master and launcher state are bound separately.
+    private boolean hiddenFlag(String key){return prefs.getBoolean(key,ConfigProvider.defaultValue(key));}
+    private void setHiddenFlag(String key,boolean hidden){prefs.edit().putBoolean(key,hidden).apply();}
+    private void filterToggle(LinearLayout c,String label,String note,String key){
+        Switch s=settingSwitch(c,label,hiddenFlag(key));
+        s.setOnCheckedChangeListener((b,closed)->setHiddenFlag(key,closed));storeHint(c,note,key);
     }
     private void functionHeader(LinearLayout c,String title,TextView action){
         LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);top.setMinimumHeight(dp(32));top.addView(text(title,16,INK,false),new LinearLayout.LayoutParams(0,-2,1));if(action!=null)top.addView(action);c.addView(top,new LinearLayout.LayoutParams(-1,-2));
     }
+    private static boolean allClosed(Switch[] switches){
+        for(Switch s:switches)if(!s.isChecked())return false;
+        return true;
+    }
     private void mineShortcuts(LinearLayout c){
         Switch[] switches=new Switch[ConfigProvider.MINE_LABELS.length];
-        TextView all=text("全部关闭",14,ACCENT,true);all.setGravity(Gravity.CENTER);pad(all,8,2,8,2);all.setMinimumHeight(dp(48));selectable(all);functionHeader(c,"快捷入口",all);
-        Runnable refresh=()->{boolean shown=false;for(Switch s:switches)if(s!=null&&s.isChecked())shown=true;all.setText(shown?"全部关闭":"全部保留");};
-        for(int i=0;i<switches.length;i++){String key=ConfigProvider.KEYS[ConfigProvider.MINE_FLAGS[i]];Switch s=visibleToggle(c,ConfigProvider.MINE_LABELS[i],key);switches[i]=s;s.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean(key,!on).apply();refresh.run();});}
-        all.setOnClickListener(v->{boolean any=false;for(Switch s:switches)if(s.isChecked())any=true;SharedPreferences.Editor edit=prefs.edit();for(int index:ConfigProvider.MINE_FLAGS)edit.putBoolean(ConfigProvider.KEYS[index],any);edit.apply();for(Switch s:switches)s.setChecked(!any);refresh.run();});refresh.run();
+        TextView all=text("",14,ACCENT,true);all.setGravity(Gravity.CENTER);pad(all,8,2,8,2);all.setMinimumHeight(dp(48));selectable(all);functionHeader(c,"快捷入口",all);
+        Runnable refresh=()->all.setText(allClosed(switches)?"全部恢复":"全部关闭");
+        boolean[] batching={false};
+        for(int i=0;i<switches.length;i++){
+            String key=ConfigProvider.KEYS[ConfigProvider.MINE_FLAGS[i]];
+            Switch s=settingSwitch(c,"关闭"+ConfigProvider.MINE_LABELS[i]+"入口",hiddenFlag(key));switches[i]=s;
+            s.setOnCheckedChangeListener((b,closed)->{if(!batching[0]){setHiddenFlag(key,closed);refresh.run();}});
+            storeHint(c,"勾选只隐藏这个快捷入口，不影响对应功能。",key);
+        }
+        all.setOnClickListener(v->{
+            boolean close=!allClosed(switches);
+            SharedPreferences.Editor edit=prefs.edit();
+            for(int index:ConfigProvider.MINE_FLAGS)edit.putBoolean(ConfigProvider.KEYS[index],close);
+            edit.apply();
+            batching[0]=true;
+            try{for(Switch s:switches)s.setChecked(close);}finally{batching[0]=false;}
+            refresh.run();
+        });refresh.run();
     }
-    private String location(String key){switch(key){
-        case "display_master":return "模块配置 → 去广告 → 展示优化";
-        case "ad_back_float":return "商店 → 返回第三方应用的推广浮窗";
-        case "splash":return "打开应用商店 → 开屏";
-        case "detail":return "首页或搜索结果 → 应用详情 → 广告与推荐";
-        case "download":return "首页 → 下载管理 → 推荐";
-        case "update":return "我的 → 应用升级 → 推荐";
-        case "orchard":return "首页 → 左上角 → 种果树";
-        case "featured":return "应用详情 → 精选按钮";
-        case "search_ad":return "首页 → 搜索栏 → 搜索结果 → 顶部广告";
-        case "search_history_only":return "首页 → 搜索栏 → 搜索引导页";
-        case "search_end":return "首页 → 搜索栏 → 搜索引导页 → 底部";
-        case "short_drama":return "首页 → 底部导航 → 短剧";
-        case "mini_games":return "首页 → 底部导航 → 小游戏";
-        case "games":return "首页 → 底部导航 → 游戏";
-        case "mine_recommend":return "我的 → 页面底部 → 推荐";
-        case "mine_install_history":return "我的 → 安装记录";
-        case "mine_reservation":return "我的 → 预约游戏";
-        case "mine_official":return "我的 → 官方应用";
-        case "mine_dual_apps":return "我的 → 快捷入口 → 应用双开";
-        case "mine_app_lock":return "我的 → 快捷入口 → 应用锁";
-        case "mine_permissions":return "我的 → 快捷入口 → 权限管理";
-        case "mine_interconnect":return "我的 → 快捷入口 → 互联升级";
-        case "mine_security_compact":return "我的 → 应用安全检测 → 状态展示";
-        default:return "首页 → 搜索栏下方 → 标签";
-    }}
-    private void description(LinearLayout c,String note,String path){
+    private void note(LinearLayout c,String message){
+        TextView text=text(message,13,MUTED,false);pad(text,0,0,0,8);c.addView(text,full());
+    }
+    private void storeHint(LinearLayout c,String message,String key){
+        String path=StoreLocation.forFeature(key);
+        if(path==null){note(c,message);return;}
         TextView v=text("",13,MUTED,false);
-        android.text.SpannableString body=new android.text.SpannableString(note+"  ⓘ");
+        android.text.SpannableString body=new android.text.SpannableString(message+"  ⓘ");
         body.setSpan(new android.text.style.ForegroundColorSpan(ACCENT),body.length()-1,body.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        v.setText(body);pad(v,0,0,0,6);v.setGravity(Gravity.CENTER_VERTICAL);v.setMinHeight(dp(48));v.setContentDescription(note+" 查看功能位置");
-        selectable(v);v.setOnClickListener(view->showLocation(path));c.addView(v,full());
-    }
-    private void showLocation(String path){
-        dialogBuilder().setTitle("功能位置").setMessage(path).setPositiveButton("关闭",null).show();
+        v.setText(body);pad(v,0,0,0,6);v.setGravity(Gravity.CENTER_VERTICAL);v.setMinHeight(dp(48));v.setContentDescription(message+" 查看商店内的位置");
+        selectable(v);v.setOnClickListener(view->dialogBuilder().setTitle("在小米应用商店中的位置").setMessage(path).setPositiveButton("知道了",null).show());
+        c.addView(v,full());
     }
     private Button button(String label,boolean primary,Runnable run){
         Button b=new Button(this);b.setText(label);b.setTextSize(15);b.setTextColor(primary?ModuleTheme.onPrimary(this):ACCENT);b.setAllCaps(false);
@@ -256,6 +247,14 @@ public final class MainActivity extends Activity {
     }
     private LinearLayout pageCard(String title){LinearLayout c=card();c.addView(text(title,14,flat?MUTED:ACCENT,true));return c;}
 
+    private void openOfficialSettings(){
+        try {
+            startActivity(new Intent().setClassName(MarketVersion.PACKAGE,"com.xiaomi.market.ui.MarketPreferenceActivity"));
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            openMarket();
+            Toast.makeText(this,"无法直接打开官方设置，请在商店选择「我的 → 设置 → 功能设置」。",Toast.LENGTH_LONG).show();
+        }
+    }
     private void openMarket(){openMarket(false);}
     private void openMarket(boolean verify){
         try{
@@ -270,12 +269,12 @@ public final class MainActivity extends Activity {
     private void stopMarket(){if(rootState!=1||probingRoot){Toast.makeText(this,"请先在首页检查 Root 权限",Toast.LENGTH_LONG).show();return;}executeRoot(RootCommands.Operation.STOP_MARKET,(result,error)->{if(result!=null&&result.success())Toast.makeText(this,"已终止应用商店",Toast.LENGTH_LONG).show();else{rootState=-1;refreshPermissions();AppErrors.show(this,"终止应用商店",error,result==null?null:result.details(RootCommands.Operation.STOP_MARKET));}});}
     private void menu(){
         String[] labels={"终止应用商店进程","打开应用商店","查看连接与权限","框架与权限说明"};
-        ModuleDialogs.choose(this,"更多操作",labels,-1,new boolean[]{rootState==1&&!probingRoot,true,true,true},(dialog,index)->{
+        ModuleDialogs.choose(this,"更多操作",labels,-1,new boolean[]{rootState==1&&!probingRoot&&RootCommands.primaryUser(),true,true,true},(dialog,index)->{
             switch(index){case 0:stopMarket();break;case 1:openMarket();break;case 2:openHome(HomeTarget.FRAMEWORK);break;case 3:permissionGuide();break;}
         });
     }
-    private void orderEditor(LinearLayout c){
-        char[] ordered=SettingsPolicy.normalizeOrder(prefs.getString("home_order",SettingsPolicy.DEFAULT_ORDER)).toCharArray();
+    private void orderEditor(LinearLayout c,boolean canReorder){
+        char[] ordered=(canReorder?SettingsPolicy.normalizeOrder(prefs.getString("home_order",SettingsPolicy.DEFAULT_ORDER)):SettingsPolicy.DEFAULT_ORDER).toCharArray();
         LinearLayout list=new LinearLayout(this);list.setOrientation(1);c.addView(list);
         Runnable refresh=new Runnable(){public void run(){
             list.removeAllViews();
@@ -284,8 +283,13 @@ public final class MainActivity extends Activity {
                 LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(52));
                 TextView grip=text("⠛",26,MUTED,true);grip.setGravity(Gravity.CENTER);grip.setContentDescription("长按拖动 "+ConfigProvider.HOME_LABELS[tab]);
                 row.addView(grip,new LinearLayout.LayoutParams(dp(48),dp(52)));
-                TextView label=text(ConfigProvider.HOME_LABELS[tab],16,INK,false);label.setPadding(dp(10),0,0,0);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
-                Switch visible=new Switch(MainActivity.this);styleSwitch(visible);visible.setMinimumHeight(dp(48));visible.setMinimumWidth(dp(48));String key=ConfigProvider.KEYS[ConfigProvider.HOME_FIRST+tab];visible.setContentDescription("显示 "+ConfigProvider.HOME_LABELS[tab]);visible.setChecked(!prefs.getBoolean(key,ConfigProvider.defaultValue(key)));visible.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean(key,!on).apply());row.addView(visible,new LinearLayout.LayoutParams(-2,-2));
+                String target=ConfigProvider.HOME_LABELS[tab],closeLabel="关闭「"+target+"」标签";
+                TextView label=text(closeLabel,16,INK,false);label.setPadding(dp(10),0,0,0);label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+                String key=ConfigProvider.KEYS[ConfigProvider.HOME_FIRST+tab];
+                Switch closed=new Switch(MainActivity.this);styleSwitch(closed);closed.setMinimumHeight(dp(48));closed.setMinimumWidth(dp(48));
+                closed.setContentDescription(closeLabel);closed.setChecked(hiddenFlag(key));
+                closed.setOnCheckedChangeListener((b,hide)->setHiddenFlag(key,hide));row.addView(closed,new LinearLayout.LayoutParams(-2,-2));
+                if(!canReorder){grip.setVisibility(View.GONE);list.addView(row,full());continue;}
                 final float[] touchX={dp(21)};
                 grip.setOnTouchListener((v,event)->{if(event.getAction()==android.view.MotionEvent.ACTION_DOWN)touchX[0]=event.getX();return false;});
                 grip.setOnLongClickListener(v->row.startDragAndDrop(android.content.ClipData.newPlainText("tab",""),new View.DragShadowBuilder(label){
@@ -293,12 +297,12 @@ public final class MainActivity extends Activity {
                     private int width,height,gap;
                     @Override public void onProvideShadowMetrics(android.graphics.Point size,android.graphics.Point touch){
                         gap=Math.max(0,Math.round(label.getLeft()-grip.getLeft()+label.getPaddingLeft()-touchX[0])-dp(8));
-                        paint.setTextSize(label.getTextSize());width=gap+(int)Math.ceil(paint.measureText(label.getText().toString()))+dp(20);height=dp(44);
+                        paint.setTextSize(label.getTextSize());width=gap+(int)Math.ceil(paint.measureText(target))+dp(20);height=dp(44);
                         size.set(width,height);touch.set(0,height/2);
                     }
                     @Override public void onDrawShadow(android.graphics.Canvas canvas){
                         paint.setColor(selection);canvas.drawRoundRect(gap,0,width,height,dp(12),dp(12),paint);
-                        paint.setColor(INK);canvas.drawText(label.getText().toString(),gap+dp(8),height/2f-(paint.ascent()+paint.descent())/2f,paint);
+                        paint.setColor(INK);canvas.drawText(target,gap+dp(8),height/2f-(paint.ascent()+paint.descent())/2f,paint);
                     }
                 },index,0));
                 row.setOnDragListener((v,event)->{
@@ -322,7 +326,7 @@ public final class MainActivity extends Activity {
             return (info.flags&android.content.pm.ApplicationInfo.FLAG_INSTALLED)==0?QuickState.UNINSTALLED:info.enabled?QuickState.ENABLED:QuickState.DISABLED;
         }catch(android.content.pm.PackageManager.NameNotFoundException e){return QuickState.MISSING;}catch(Exception e){return QuickState.UNKNOWN;}
     }
-    private void refreshQuickStatus(){if(quickStatus!=null)quickStatus.setText("当前状态："+quickState().label);}
+    private void refreshQuickStatus(){if(quickStatus!=null)quickStatus.setText(RootCommands.primaryUser()?"当前状态："+quickState().label:"仅主用户可操作；不会从本用户更改主用户组件。");}
     private void quickAction(boolean restore){
         if(rootState!=1||probingRoot){Toast.makeText(this,"请先在首页检查 Root 权限",Toast.LENGTH_LONG).show();return;}
         RootCommands.Operation op=restore?RootCommands.Operation.RESTORE_QUICK:RootCommands.Operation.UNINSTALL_QUICK;
@@ -391,7 +395,7 @@ public final class MainActivity extends Activity {
         surface=flat?ModuleTheme.palette(this).surface:0xfff1f6ff;selection=flat?ModuleTheme.palette(this).selection:0xffdce9ff;
         border=flat?ModuleTheme.palette(this).border:0x2549608c;
         if(Build.VERSION.SDK_INT>=33){if(modernBack==null)modernBack=new ModernBack();modernBack.sync(this);}
-        marketStatus=marketVersion=frameworkStatus=frameworkEvidence=compatibilityVersion=moduleNotice=null;
+        marketStatus=marketVersion=frameworkStatus=frameworkEvidence=moduleNotice=null;
         rootStatus=rootNotice=quickStatus=launcherHint=null;launcherSwitch=null;
         rootActions=compatibilityCard=null;frameworkCard=rootCard=null;
         LinearLayout root=column();root.setGravity(Gravity.CENTER_HORIZONTAL);root.setBackground(GlassUi.backdrop(this));
@@ -456,7 +460,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams primary=full();primary.topMargin=dp(12);
         c.addView(button("去广告配置",true,()->openConfigTab(ADS)),primary);
 
-        addCompatibilityCard(false);
+        homeCompatibilityCard();
         c=card();frameworkCard=c;LinearLayout statusLine=new LinearLayout(this);statusLine.setGravity(Gravity.CENTER_VERTICAL);
         statusLine.addView(text("框架连接",18,INK,true),share());frameworkStatus=text("",14,MUTED,false);
         statusLine.addView(frameworkStatus);c.addView(statusLine,full());
@@ -466,12 +470,11 @@ public final class MainActivity extends Activity {
         lineButton(actions,"打开商店验证",false,()->openMarket(true));
         rootCard();changelogCard();
     }
-    // Home already shows the installed build in its hero; the configuration tabs need their own copy.
-    private void addCompatibilityCard(boolean includeBuild){
+    // The adjacent version card already identifies the store; do not repeat the warning on configuration tabs.
+    private void homeCompatibilityCard(){
         compatibilityCard=card();compatibilityCard.setVisibility(View.GONE);
-        if(includeBuild){compatibilityVersion=text("",14,ACCENT,true);compatibilityCard.addView(compatibilityVersion,full());}
         row(compatibilityCard,"尽力兼容，不保证全部功能有效",
-                "模块过滤偏好可正常保存。受限模式只尝试明确匹配的搜索广告、热词、底部导航或开屏展示；不匹配时保留商店原样。商店功能开关以本机商店实际读回为准。若开关无效、界面错位或闪退，欢迎反馈。");
+                "模块只调整能识别的商店控件。某个入口未匹配，不影响其他开关；商店自己的设置以实际读回为准。遇到无效、错位或闪退，可在这里反馈。");
         action(compatibilityCard,"反馈兼容性问题  ›",false,this::feedbackGuide);
     }
     private void feedbackGuide(){
@@ -519,20 +522,22 @@ public final class MainActivity extends Activity {
         selectable(c);c.setContentDescription(note==null?title:title+"，当前"+note);c.setOnClickListener(v->open.run());
     }
     private void launcherIconCard(){
-        LinearLayout c=card();launcherSwitch=settingSwitch(c,"显示桌面图标",true);
+        LinearLayout c=card();launcherSwitch=settingSwitch(c,"关闭桌面图标",false);
+        launcherSwitch.setSaveEnabled(false);launcherSwitch.setEnabled(false); // Render/resume will bind the actual alias.
         launcherHint=text("",14,MUTED,false);pad(launcherHint,0,3,0,0);c.addView(launcherHint,full());
-        launcherSwitch.setOnCheckedChangeListener((button,visible)->{
+        launcherSwitch.setOnCheckedChangeListener((button,closed)->{
             if(updatingLauncherSwitch)return;
-            if(visible){setLauncherVisible(true);return;}
-            // Keep the real state on screen even if the dialog is cancelled, dismissed or rotated.
+            if(!closed){setLauncherVisible(true);return;}
+            // Undo the tentative check while waiting: hiding needs confirmation; restoring does not.
             if(!Boolean.TRUE.equals(refreshLauncherIcon()))return;
-            dialogBuilder().setTitle("隐藏桌面图标？").setMessage(
-                    "这只会关闭桌面启动入口，不会停用模块。隐藏前请确认至少有一种重新进入设置的方法：\n\n"
+            dialogBuilder().setTitle("关闭桌面图标？").setMessage(
+                    "这只会关闭桌面启动入口，不会停用模块。关闭前请确认至少有一种重新进入设置的方法：\n\n"
                     +"• 若商店设置页已显示「商店轻享设置」，也可从该按钮打开。\n\n"
                     +"• 若框架管理器提供「模块设置」，在模块列表中打开「商店轻享」的设置。不是所有管理器都有此入口。\n\n"
                     +"• 或在已授权的 ADB 电脑上显式打开应用：\n"+REOPEN_COMMAND
-                    +"\n\n进入本应用后，点底部「设置」，重新开启「显示桌面图标」即可恢复。")
-                    .setNegativeButton("取消",null).setPositiveButton("确认隐藏",(d,w)->setLauncherVisible(false)).show();
+                    +"\n\n进入本应用后，点底部「设置」，取消勾选「关闭桌面图标」即可恢复。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认关闭",(d,w)->setLauncherVisible(false))
+                    .show().setOnDismissListener(d->refreshLauncherIcon());
         });
     }
     /** The launcher alias, not a local preference or the launcher's cache, owns this state. */
@@ -541,11 +546,12 @@ public final class MainActivity extends Activity {
         updatingLauncherSwitch=true;
         try{
             boolean visible=LauncherIcon.visible(this);
-            launcherSwitch.setChecked(visible);launcherSwitch.setEnabled(true);
-            launcherHint.setText(visible?"关闭前会说明如何重新打开应用。":"桌面启动入口已隐藏。打开开关即可恢复，桌面可能稍后刷新。");
+            launcherSwitch.setChecked(!visible);launcherSwitch.setEnabled(true);launcherSwitch.setVisibility(View.VISIBLE);
+            launcherHint.setText(visible?"桌面图标当前显示。勾选后需确认才会隐藏。":"桌面图标已隐藏。取消勾选即可恢复，桌面可能稍后刷新。");
             return visible;
         }catch(RuntimeException error){
-            launcherSwitch.setEnabled(false);launcherHint.setText("无法读取系统图标状态，请重新进入设置再试。");return null;
+            launcherSwitch.setEnabled(false);launcherSwitch.setVisibility(View.GONE);
+            launcherHint.setText("无法读取系统桌面图标状态，请重新进入设置再试。");return null;
         }finally{updatingLauncherSwitch=false;}
     }
     private void setLauncherVisible(boolean visible){
@@ -562,6 +568,7 @@ public final class MainActivity extends Activity {
     }
     // Newest first. The home page intentionally shows at most three releases.
     private static final String[][] RECENT_RELEASES={
+        {"1.4.1 · 正式版","开关统一为「关闭…」，保留已有选择。修复首页果树、频道和其他页面的展示规则。兼容提示集中在首页；配置页只提示功能在商店中的位置。"},
         {"1.4.0 · 正式版","商店规则按 API 102 加载，按布局、资源语义和方法签名识别功能。新增展示总开关与返回推广浮窗选项；连接卡显示框架实报信息。界面页可读取并修改已确认的商店功能开关。"},
         {"1.3.0","新增设置页，可切换主题、隐藏或恢复桌面图标。匹配的商店设置页也可直接打开模块设置。框架连接以商店读取配置为准；未验证商店可保存配置，尝试有限的展示规则，并可反馈异常。"},
         {"1.2.1","新增可自定义配色的清晰纯色主题。配置分为去广告、界面、工具三个标签；「去除游戏」默认开启，已保存的选择不变。"},
@@ -578,36 +585,56 @@ public final class MainActivity extends Activity {
         parent.addView(tabs,full());
     }
     private void configPage(){
-        addCompatibilityCard(true);
         if(configTab==TOOLS){toolSettings();return;}
         moduleNotice=text("",14,ACCENT,true);moduleNotice.setGravity(Gravity.CENTER_VERTICAL);moduleNotice.setMinimumHeight(dp(48));pad(moduleNotice,4,4,4,8);selectable(moduleNotice);content.addView(moduleNotice,full());
         moduleNotice.setOnClickListener(v->openHome(HomeTarget.FRAMEWORK));
         if(configTab==INTERFACE)interfaceSettings();else adSettings();
     }
     private void adSettings(){
-        LinearLayout master=pageCard("展示优化");toggle(master,"启用展示优化","关闭后暂停模块的广告和界面过滤，保留各项选择，不更改商店功能设置。部分页面需重新进入；模块设置入口和手动工具仍可用。",ConfigProvider.MASTER);
-        LinearLayout c=pageCard("开屏与详情");toggle(c,"去除开屏广告","包括切回前台时的开屏展示。","splash");divider(c);toggle(c,"隐藏返回推广浮窗","只处理专用的第三方应用推广浮窗，不影响系统返回；默认关闭。","ad_back_float");divider(c);toggle(c,"去除详情页广告与推荐","包括广告、横幅、视频与推荐。","detail");
-        c=pageCard("搜索");toggle(c,"去除搜索结果广告","隐藏结果页顶部广告。","search_ad");divider(c);toggle(c,"去除搜索引导推荐（实验）","隐藏搜索框推广词，引导页仅保留搜索历史，不改输入的关键词。","search_history_only");
-        c=pageCard("下载与我的");toggle(c,"去除下载页推荐（实验）","仅处理已识别的下载推荐。","download");divider(c);toggle(c,"去除升级页推荐","仅处理应用升级的推荐分组。","update");divider(c);toggle(c,"去除底部推荐","隐藏「我的」页面底部广告。","mine_recommend");
+        LinearLayout master=pageCard("展示优化");
+        // display_master remains a positive preference: true runs the filters and displays an unchecked switch.
+        boolean active=prefs.getBoolean(ConfigProvider.MASTER,ConfigProvider.defaultValue(ConfigProvider.MASTER));
+        Switch pause=settingSwitch(master,"关闭展示优化",!active);
+        pause.setOnCheckedChangeListener((b,closed)->prefs.edit().putBoolean(ConfigProvider.MASTER,!closed).apply());
+        note(master,"打开：广告、推荐和入口按商店原样显示。\n关掉：继续按你之前选的设置隐藏。\n你的选择会保留，商店自己的开关也不会变。");
+        LinearLayout c=pageCard("开屏与详情");
+        filterToggle(c,"关闭开屏广告","包括切回前台时的开屏展示。","splash");divider(c);
+        filterToggle(c,"关闭返回推广浮窗","默认保留。勾选只隐藏第三方应用的推广浮窗，不影响系统返回。","ad_back_float");divider(c);
+        filterToggle(c,"关闭详情页广告与推荐","包括广告、横幅、视频与推荐。","detail");
+        c=pageCard("搜索");
+        filterToggle(c,"关闭搜索结果广告","隐藏结果页顶部广告。","search_ad");divider(c);
+        filterToggle(c,"关闭搜索引导推荐（实验）","隐藏搜索框推广词，引导页仅保留搜索历史，不改输入的关键词。","search_history_only");
+        c=pageCard("下载与我的");
+        filterToggle(c,"关闭下载页推荐（实验）","仅处理已识别的下载推荐。","download");divider(c);
+        filterToggle(c,"关闭升级页推荐","仅处理应用升级的推荐分组。","update");divider(c);
+        filterToggle(c,"关闭「我的」页底部推荐","隐藏「我的」页面底部广告。","mine_recommend");
     }
     private void interfaceSettings(){
         LinearLayout official=pageCard("商店功能设置"),localOrchard=column();
-        officialPanel=new OfficialPanel(this,official,localOrchard,prefs,this::openMarket);
-        description(localOrchard,"本地过滤偏好，不代表商店官方开关。仅在没有可用的官方果园开关时控制首页入口。",location("orchard"));
+        officialPanel=new OfficialPanel(this,official,localOrchard,prefs,this::openOfficialSettings);
+        storeHint(localOrchard,"只隐藏首页搜索框左侧已识别的活动图标（含果树），不改变商店官方开关，也不隐藏搜索和下载按钮。","orchard");
         String[] names={"首页与标签","搜索与详情","底部导航","我的页面"};
         for(int i=0;i<names.length;i++){
             LinearLayout body=pageCard(names[i]);
             switch(i){
                 case 0:body.addView(localOrchard,full());tabSettings(body);break;
-                case 1:toggle(body,"去除到底啦","隐藏搜索引导页底部提示，默认保留。","search_end");toggle(body,"去除精选按钮","仅隐藏精选标签，保留详情和评论。","featured");break;
-                case 2:toggle(body,"去除短剧","隐藏短剧入口。","short_drama");toggle(body,"隐藏底部小游戏按钮","只隐藏底部导航按钮，不关闭小游戏服务。","mini_games");toggle(body,"去除游戏","默认隐藏普通游戏入口，关闭此项即可保留。","games");break;
-                default:mineShortcuts(body);divider(body);toggle(body,"精简应用安全检测显示","去掉重复圆形图案，保留检测结果、风险提示与处理入口。","mine_security_compact");break;
+                case 1:
+                    filterToggle(body,"关闭「到底啦」提示","隐藏搜索引导页底部提示，默认保留。","search_end");
+                    filterToggle(body,"关闭详情页精选标签","仅隐藏精选标签，保留详情和评论。","featured");break;
+                case 2:
+                    filterToggle(body,"关闭底部短剧入口","只隐藏底部导航中的短剧入口。","short_drama");
+                    filterToggle(body,"关闭底部小游戏入口","只隐藏底部导航按钮，不关闭小游戏服务。","mini_games");
+                    filterToggle(body,"关闭底部游戏入口","默认隐藏普通游戏入口，取消勾选即可保留。","games");break;
+                default:
+                    mineShortcuts(body);divider(body);
+                    filterToggle(body,"关闭安全检测的重复图标","只隐藏重复图案，保留安全检测、结果、风险提示与处理入口。","mine_security_compact");break;
             }
         }
     }
     private void tabSettings(LinearLayout c){
-        divider(c);functionHeader(c,"标签管理（实验）",null);description(c,"长按手柄拖动排序，开关控制显示。","首页 → 搜索栏下方 → 标签栏");orderEditor(c);
-        functionHeader(c,"默认进入标签",null);description(c,"选择打开商店时优先进入的标签。","首页 → 搜索栏下方 → 默认标签");
+        divider(c);functionHeader(c,"标签管理（实验）",null);boolean canReorder=MarketVersion.matchesKnownBuild(MarketVersion.installed(this));
+        note(c,canReorder?"勾选关闭对应标签，长按手柄可拖动排序。":"勾选关闭对应标签。当前商店版本保留原生排序；不会清除已保存的顺序。");orderEditor(c,canReorder);
+        functionHeader(c,"默认进入标签",null);note(c,"启动商店时优先打开选中的标签；标签已关闭或不在屏幕内时不跳转。");
         String[] options=new String[ConfigProvider.HOME_LABELS.length+1];options[0]="商店默认";
         System.arraycopy(ConfigProvider.HOME_LABELS,0,options,1,ConfigProvider.HOME_LABELS.length);
         final int[] selected={Math.min(options.length-1,Math.max(0,prefs.getInt("home_start",0)))};
@@ -618,7 +645,7 @@ public final class MainActivity extends Activity {
         }));c.addView(choose,full());
     }
     private void toolSettings(){
-        LinearLayout c=card();c.addView(text("快应用框架",19,INK,true));description(c,"卸载或恢复仅对主用户生效。","系统应用 → 快应用框架");quickStatus=text("",15,ACCENT,true);c.addView(quickStatus);
+        LinearLayout c=card();c.addView(text("快应用框架",19,INK,true));note(c,"卸载或恢复仅对主用户生效。");quickStatus=text("",15,ACCENT,true);c.addView(quickStatus);
         action(c,"刷新状态",false,this::refreshQuickStatus);divider(c);rootNotice=text("",14,ACCENT,true);rootNotice.setGravity(Gravity.CENTER_VERTICAL);rootNotice.setMinimumHeight(dp(48));selectable(rootNotice);rootNotice.setOnClickListener(v->openHome(HomeTarget.ROOT));c.addView(rootNotice,full());
         rootActions=column();c.addView(rootActions,full());action(rootActions,"卸载快应用框架",false,()->quickAction(false));action(rootActions,"恢复快应用框架",false,()->quickAction(true));
         c=card();row(c,"命令与恢复","卸载本应用不会自动恢复快应用框架。请保留恢复方法。");action(c,"查看命令与恢复方法",false,()->show(HELP));

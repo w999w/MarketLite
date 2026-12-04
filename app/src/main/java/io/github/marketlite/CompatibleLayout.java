@@ -53,6 +53,7 @@ final class CompatibleLayout {
         // Only store-owned :id entries are returned. Empty == NO_ID; null == foreign or unresolved.
         Name id(V view);
         boolean group(V view);         // A real container, even when its contents must remain opaque.
+        boolean recyclerContainer(V view); // Real framework/library base class; never inspect a recycler's children.
         boolean passive(V view);       // No click/focus/accessibility semantics; decoration/wrapper only.
         boolean displayText(V view);   // Actual non-editable, non-selectable, non-interactive display label.
         int count(V view);
@@ -62,8 +63,19 @@ final class CompatibleLayout {
 
     static final class Match<V> {
         final Effect effect;
-        final V first, second;         // Semantic slots, NOT child indices (only used by SEARCH_LABEL).
-        Match(Effect effect, V first, V second) { this.effect = effect; this.first = first; this.second = second; }
+        final V first, second, row;    // Semantic slots; optional verified single-child Recycler row for AD only.
+        Match(Effect effect, V first, V second, V row) {
+            this.effect = effect; this.first = first; this.second = second; this.row = row;
+        }
+    }
+
+    static final class Probe<V> {
+        final Match<V> match;
+        final boolean incomplete;
+        private Probe(Match<V> match, boolean incomplete) { this.match = match; this.incomplete = incomplete; }
+        private static final Probe<?> NO = new Probe<>(null, false), WAIT = new Probe<>(null, true);
+        // Immutable empty outcomes contain no V. An ambiguous/unsafe candidate is NOT retryable.
+        @SuppressWarnings("unchecked") static <V> Probe<V> empty(boolean partial) { return (Probe<V>) (partial ? WAIT : NO); }
     }
 
     private static final Set<String> PROTECTED = new HashSet<>(Arrays.asList(
@@ -105,17 +117,29 @@ final class CompatibleLayout {
     }
 
     static <V> Match<V> select(Tree<V> tree, V root, boolean ads, boolean suggestions) {
-        if (root == null || (!ads && !suggestions)) return null;
+        return probe(tree, root, ads, suggestions).match;
+    }
+    static <V> Probe<V> probe(Tree<V> tree, V root, boolean ads, boolean suggestions) {
+        if (root == null || (!ads && !suggestions)) return Probe.empty(false);
         Name type = tree.type(root), id = tree.id(root);
         Kind kind = kind(type, id);
-        if (kind == null || !(kind == Kind.AD ? ads : suggestions)) return null;
+        if (kind == null || !(kind == Kind.AD ? ads : suggestions)) return Probe.empty(false);
         V parent = tree.parent(root);
-        if (!searchScene(tree, type, id, parent)) return null;
-        if (kind == Kind.LABEL && !searchBar(tree, parent, root)) return null;
+        if (!searchScene(tree, type, id, parent)) return Probe.empty(false);
+        if (kind == Kind.LABEL && !searchBar(tree, parent, root)) return Probe.empty(false);
         Evidence<V> evidence = new Evidence<>(kind);
-        if (!evidence.read(tree, root, false) || evidence.first == null || evidence.second == null) return null;
+        if (!evidence.read(tree, root, false)) return Probe.empty(false);
+        if (evidence.emptyWrapper || evidence.first == null || evidence.second == null) return Probe.empty(true);
         Effect effect = kind == Kind.AD ? Effect.SEARCH_AD : kind == Kind.LABEL ? Effect.SEARCH_LABEL : Effect.SUGGESTION;
-        return new Match<>(effect, evidence.first, evidence.second);
+        V row = kind == Kind.AD ? singleAdRow(tree, root, parent) : null;
+        return new Probe<>(new Match<>(effect, evidence.first, evidence.second, row), false);
+    }
+
+    private static <V> V singleAdRow(Tree<V> tree, V card, V wrapper) {
+        if (wrapper == null || !neutralWrapper(tree, wrapper, tree.type(wrapper), tree.id(wrapper), true)) return null;
+        V list = tree.parent(wrapper);
+        // Only the actual item directly below a RecyclerView, never a result list, header or sibling.
+        return list != null && tree.recyclerContainer(list) && tree.count(wrapper) == 1 && tree.child(wrapper, 0) == card ? wrapper : null;
     }
 
     private static <V> boolean searchScene(Tree<V> tree, Name root, Name rootId, V parent) {
@@ -146,9 +170,14 @@ final class CompatibleLayout {
     }
 
     private static <V> boolean neutralWrapper(Tree<V> tree, V view, Name type, Name id) {
-        if (id == null || !("android.widget.FrameLayout".equals(type.raw) || "android.widget.LinearLayout".equals(type.raw))) return false;
-        return (id.raw.isEmpty() || "wrapper".equals(id.raw) || "content_wrapper".equals(id.raw)
-                || "layout_wrapper".equals(id.raw) || "inner_container".equals(id.raw)) && tree.passive(view);
+        return neutralWrapper(tree, view, type, id, false);
+    }
+    private static <V> boolean neutralWrapper(Tree<V> tree, V view, Name type, Name id, boolean row) {
+        boolean base = "android.widget.FrameLayout".equals(type.raw) || "android.widget.LinearLayout".equals(type.raw)
+                || row && ("android.widget.RelativeLayout".equals(type.raw) || "androidx.constraintlayout.widget.ConstraintLayout".equals(type.raw));
+        if (id == null || !base || !tree.passive(view)) return false;
+        return id.raw.isEmpty() || "wrapper".equals(id.raw) || "content_wrapper".equals(id.raw) || "layout_wrapper".equals(id.raw)
+                || "inner_container".equals(id.raw) || row && ("item_wrapper".equals(id.raw) || "row_wrapper".equals(id.raw) || "item_container".equals(id.raw));
     }
     private static <V> boolean decoration(Tree<V> tree, V view, Name type, Name id) {
         boolean basic = "android.view.View".equals(type.raw) || "android.widget.Space".equals(type.raw);
@@ -169,12 +198,13 @@ final class CompatibleLayout {
         final Kind kind;
         V first, second;
         int edges;
-        boolean usedWrapper;
+        boolean usedWrapper, emptyWrapper;
         Evidence(Kind kind) { this.kind = kind; }
 
         boolean read(Tree<V> tree, V group, boolean wrapped) {
             int count = tree.count(group);
-            if (count < 1 || count > MAX_CHILDREN || (edges += count) > MAX_EDGES) return false;
+            if (count < 0 || count > MAX_CHILDREN || (edges += count) > MAX_EDGES) return false;
+            if (wrapped && count == 0) emptyWrapper = true; // Don't hide an unbound slot even if two other children match.
             for (int i = 0; i < count; i++) {
                 V v = tree.child(group, i);
                 if (v == null) return false;
@@ -246,6 +276,65 @@ final class CompatibleLayout {
         private void restore(V view, T original) {
             try { if (view != null && access.get(view) == marker) access.set(view, original); }
             catch (RuntimeException | LinkageError ignored) { /* Recycled view may no longer be usable. */ }
+        }
+    }
+
+    /** At most three one-shot local callbacks per attach/settings epoch; no layout listener for partials. */
+    static final class LateBind {
+        private static final int[] DELAYS_MS = {32, 160, 800};
+        private int used;
+        private boolean queued;
+        int arm(Probe<?> p) {
+            if (!p.incomplete || queued || used == DELAYS_MS.length) return -1;
+            queued = true; return DELAYS_MS[used++];
+        }
+        boolean take() { boolean wasQueued = queued; queued = false; return wasQueued; }
+        void reset() { queued = false; used = 0; }
+    }
+
+    interface Geometry<V, P> {
+        P params(V view);
+        int read(P params, int field);
+        void write(P params, int field, int value);
+        void changed(V view);
+    }
+
+    /** Only height/top/bottom are borrowed. Never reinstall an old LayoutParams, reclaim a host
+     * edit or re-collapse the replacement params of a recycled row during the same ownership. */
+    static final class CollapseLease<V, P> {
+        static final int HEIGHT = 0, TOP = 1, BOTTOM = 2;
+        private final Geometry<V, P> access;
+        private final int[] before = new int[3];
+        private V owner;
+        private P params;
+        private int owned;
+        CollapseLease(Geometry<V, P> access) { this.access = access; }
+        void target(V next) {
+            if (next == owner) { observe(); return; }
+            restore();
+            if (next == null) return;
+            owner = next; params = access.params(next);
+            if (params == null) return;
+            for (int i = HEIGHT; i <= BOTTOM; i++) {
+                before[i] = access.read(params, i);
+                if (before[i] != 0) { owned |= 1 << i; access.write(params, i, 0); }
+            }
+            if (owned != 0) access.changed(next); else params = null;
+        }
+        private void observe() {
+            if (owned == 0) return;
+            if (access.params(owner) != params) { owned = 0; params = null; return; }
+            for (int i = HEIGHT; i <= BOTTOM; i++)
+                if ((owned & (1 << i)) != 0 && access.read(params, i) != 0) owned &= ~(1 << i);
+        }
+        void restore() {
+            try {
+                observe();
+                if (owned != 0) {
+                    for (int i = HEIGHT; i <= BOTTOM; i++) if ((owned & (1 << i)) != 0) access.write(params, i, before[i]);
+                    access.changed(owner);
+                }
+            } finally { owner = null; params = null; owned = 0; }
         }
     }
 

@@ -8,6 +8,8 @@ final class AdaptiveModelRules {
     private AdaptiveModelRules() {}
     static void install(MarketLite.LiveSettings s, ClassLoader loader){
         queries(s,loader,"com.xiaomi.market.ui.splash.SplashManager",true);
+        // The Activity-argument display-only role was verified on-device; never suppress generic foreground callbacks.
+        action(s,loader,"com.xiaomi.market.ui.splash.SplashManager","try (?:ad )?splash when application foreground",ConfigProvider.SPLASH,android.app.Activity.class);
         queries(s,loader,"com.xiaomi.market.common.network.retrofit.response.bean.AppDetailV3",false);
         action(s,loader,"com.xiaomi.market.ui.UpdateListRvAdapter","(?:generate|build) recommend(?:ation)? group items",ConfigProvider.UPDATE,java.util.ArrayList.class,int.class);
     }

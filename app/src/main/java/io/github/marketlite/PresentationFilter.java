@@ -41,7 +41,10 @@ final class PresentationFilter {
     private static final ColorStateList HIDDEN_HINT = new ColorStateList(new int[][]{new int[0]},new int[]{0});
     private int detailViewId=-1,pagerViewId=-1;
     private boolean adaptive;
-    private int lastBottomOptions=-1;
+    private AdaptiveLayout.HomeLaunch launch;
+    private HeaderTitles headerTitles;
+    private final java.util.Set<View> resumedDecors=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private int lastBottomOptions=-1,activitySlotSequence;
     private final java.util.Map<View,java.lang.ref.WeakReference<AdaptiveBinding>> adaptiveSeen=new java.util.WeakHashMap<>();
     private final java.util.Set<AdaptiveBinding> adaptiveAttached=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<AdaptiveBinding,Boolean>());
     private final AdaptiveTree adaptiveTree=new AdaptiveTree();
@@ -49,7 +52,7 @@ final class PresentationFilter {
     private boolean initialTabAttempted;
     PresentationFilter(MarketLite.LiveSettings settings){this.settings=settings;this.flags=settings.flags;this.startTab=settings.startTab;this.order=settings.order;}
     void refresh(){
-        if(startTab!=settings.startTab)initialTabAttempted=false;
+        if(startTab!=settings.startTab){initialTabAttempted=false;if(launch!=null)launch.done=true;}
         flags=settings.flags;startTab=settings.startTab;order=settings.order;
         if(adaptive){logBottomOptions();for(AdaptiveBinding b:new ArrayList<>(adaptiveAttached))b.refresh();return;}
         layoutFault=false;restoreChangedViews();
@@ -107,17 +110,18 @@ final class PresentationFilter {
         miuxWanted.add(row);
         if(!row.isClickable())row.setClickable(true); // 未命中可见子项才由行自身消耗触摸。
     }
-    private enum Widget { BOTTOM, INPUT, HOME, MINE }
+    private enum Widget { BOTTOM, INPUT, HOME, ORCHARD, MINE }
     /** Unknown builds: named UI constructors/lifecycles only. A limited exact-ID lookup on resume
      * also discovers already-created navigation widgets. No window-wide layout/scroll/draw scan. */
     void installAdaptive(ClassLoader loader){
         if(adaptive)return;
-        adaptive=true;logBottomOptions();
-        try{installBottomDiscovery();}catch(Exception | LinkageError e){bottomNote("resume discovery unavailable");}
+        adaptive=true;headerTitles=HeaderTitles.resolve(loader);launch=new AdaptiveLayout.HomeLaunch(startTab,android.os.SystemClock.uptimeMillis());logBottomOptions();
+        try{installDiscovery();}catch(Exception | LinkageError e){bottomNote("resume discovery unavailable");}
         int available=0;
         if(watchConstructors(loader,AdaptiveLayout.NAV,ViewGroup.class,Widget.BOTTOM))available++;
         if(watchConstructors(loader,AdaptiveLayout.INPUT,android.widget.AutoCompleteTextView.class,Widget.INPUT))available++;
         if(watchConstructors(loader,AdaptiveLayout.PAGER,ViewGroup.class,Widget.HOME))available++;
+        if(watchConstructors(loader,AdaptiveLayout.ENTRANCE,ViewGroup.class,Widget.ORCHARD))available++;
         try{
             Class<?> owner=Class.forName(AdaptiveLayout.FEED,false,loader);
             Class<?> fragment=Class.forName("androidx.fragment.app.Fragment",false,loader);
@@ -137,9 +141,10 @@ final class PresentationFilter {
             Class<?> context=android.content.Context.class,attrs=android.util.AttributeSet.class;
             Class<?>[][] signatures={{context},{context,attrs},{context,attrs,int.class},{context,attrs,int.class,int.class}};
             HookRuntime.Callback cb=new HookRuntime.Callback(){@Override protected void after(HookRuntime.Call c){
-                if(!c.hasThrowable()&&c.thisObject!=null&&c.thisObject.getClass()==type)watchWidget((View)c.thisObject,kind);
+                if(!c.hasThrowable()&&c.thisObject!=null&&c.thisObject.getClass()==type){View v=(View)c.thisObject;
+                    if(kind==Widget.HOME||kind==Widget.ORCHARD)headerSeed(v,kind);else watchWidget(v,kind); }
             }};
-            for(Class<?>[] sig:signatures)try{HookRuntime.hook(kind==Widget.BOTTOM?type.getDeclaredConstructor(sig):type.getConstructor(sig),cb);registered=true;}catch(Exception | LinkageError ignored){}
+            for(Class<?>[] sig:signatures)try{HookRuntime.hook(type.getDeclaredConstructor(sig),cb);registered=true;}catch(Exception | LinkageError ignored){}
         }catch(Exception | LinkageError ignored){}
         return registered;
     }
@@ -154,20 +159,50 @@ final class PresentationFilter {
         binding=new AdaptiveBinding(v,kind);adaptiveSeen.put(v,new java.lang.ref.WeakReference<>(binding));v.addOnAttachStateChangeListener(binding);
         if(v.isAttachedToWindow())binding.onViewAttachedToWindow(v);
     }
-    private void installBottomDiscovery(){
+    private final java.util.Set<View> headerSeeds=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    // A constructor nominates a seed, not an editable view: bind its stable store-owned scene at attach.
+    private void headerSeed(View v,Widget kind){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper()||!headerSeeds.add(v))return;
+        View.OnAttachStateChangeListener listener=new View.OnAttachStateChangeListener(){
+            @Override public void onViewAttachedToWindow(View seed){View scope=AdaptiveLayout.headerOwner(adaptiveTree,seed,kind==Widget.ORCHARD);
+                if(scope!=null)watchWidget(scope,kind);}
+            @Override public void onViewDetachedFromWindow(View seed){}
+        };v.addOnAttachStateChangeListener(listener);if(v.isAttachedToWindow())listener.onViewAttachedToWindow(v);
+    }
+    private void installDiscovery(){
         if(!(settings.context instanceof android.app.Application))return;
         ((android.app.Application)settings.context).registerActivityLifecycleCallbacks(new android.app.Application.ActivityLifecycleCallbacks(){
             final java.util.Map<Activity,BottomProbe> active=new java.util.IdentityHashMap<>();
+            final java.util.Map<Activity,HeaderProbe> headers=new java.util.IdentityHashMap<>();
             @Override public void onActivityResumed(Activity a){try{
                 if(!MarketVersion.PACKAGE.equals(a.getPackageName())||active.containsKey(a))return;
-                BottomProbe p=new BottomProbe(a.getWindow().getDecorView());active.put(a,p);p.queue(0);
+                View decor=a.getWindow().getDecorView();resumedDecors.add(decor);BottomProbe p=new BottomProbe(decor);active.put(a,p);p.queue(0);
+                HeaderProbe h=new HeaderProbe(decor);headers.put(a,h);h.queue(0);
             }catch(Exception | LinkageError ignored){}}
-            private void drop(Activity a){BottomProbe p=active.remove(a);if(p!=null)p.close();}
+            private void drop(Activity a){resumedDecors.remove(a.getWindow().getDecorView());BottomProbe p=active.remove(a);if(p!=null)p.close();HeaderProbe h=headers.remove(a);if(h!=null)h.close();}
             @Override public void onActivityPaused(Activity a){drop(a);}
             @Override public void onActivityDestroyed(Activity a){drop(a);}
             @Override public void onActivityCreated(Activity a,android.os.Bundle s){} @Override public void onActivityStarted(Activity a){}
             @Override public void onActivityStopped(Activity a){drop(a);} @Override public void onActivitySaveInstanceState(Activity a,android.os.Bundle s){}
         });
+    }
+    // Programmatic construction, existing tabs, and late content: up to three qualified lookups
+    // per header role on resume/replacement. No window layout listener and no label search.
+    private final class HeaderProbe implements Runnable,View.OnAttachStateChangeListener {
+        final View decor;final int[] ids=new int[3];final View[] found=new View[2];int attempts;boolean closed,pending;
+        HeaderProbe(View v){decor=v;String[] names={"sticky_header_wrapper","search_view_container","home_sticky_header_wrapper"};
+            for(int i=0;i<ids.length;i++)ids[i]=v.getResources().getIdentifier(names[i],"id",MarketVersion.PACKAGE);}
+        void queue(long ms){if(!closed&&!pending&&attempts<3){pending=true;decor.postDelayed(this,ms);}}
+        @Override public void run(){pending=false;if(closed)return;attempts++;
+            try{for(int i=0;i<2;i++)if(found[i]==null){View v=ids[i]==0?null:decor.findViewById(ids[i]);
+                if(i==0&&v==null&&ids[2]!=0)v=decor.findViewById(ids[2]);
+                if(AdaptiveLayout.headerScope(adaptiveTree,v,i==1)&&v.isAttachedToWindow()){
+                    found[i]=v;v.addOnAttachStateChangeListener(this);watchWidget(v,i==0?Widget.HOME:Widget.ORCHARD,true);}}
+                if(found[0]==null||found[1]==null)queue(attempts==1?300:1200);
+            }catch(Exception | LinkageError ignored){close();}}
+        @Override public void onViewAttachedToWindow(View v){}
+        @Override public void onViewDetachedFromWindow(View v){v.removeOnAttachStateChangeListener(this);for(int i=0;i<2;i++)if(found[i]==v)found[i]=null;attempts=0;queue(0);}
+        void close(){closed=true;decor.removeCallbacks(this);for(View v:found)if(v!=null)v.removeOnAttachStateChangeListener(this);}
     }
     // No global layout listener: at most three primary ID lookups (+ one fallback) per resume, not per frame.
     // Once found, watch only the small known bottom container. Late/replaced children get the same deduplicated binding.
@@ -219,39 +254,115 @@ final class PresentationFilter {
             case TEXT:return v instanceof TextView&&!(v instanceof android.widget.EditText);default:return false;
         }}
         @Override public boolean clickable(View v){return v.isClickable();}
+        static boolean hasAction(View v){return v.isClickable()||v.hasOnClickListeners()||v.isLongClickable()||v.isFocusable();}
+        @Override public boolean actionable(View v){return hasAction(v);}
         @Override public int count(View v){return v instanceof ViewGroup?((ViewGroup)v).getChildCount():0;}
         @Override public View child(View v,int i){return ((ViewGroup)v).getChildAt(i);}
         @Override public View parent(View v){return v.getParent() instanceof View?(View)v.getParent():null;}
         @Override public CharSequence title(View v){return ((TextView)v).getText();}
+        @Override public CharSequence description(View v){return v.getContentDescription();}
+        @Override public boolean graphicText(View v){CharSequence text=((TextView)v).getText();if(!(text instanceof android.text.Spanned)||text.length()>32)return false;
+            android.text.Spanned s=(android.text.Spanned)text;for(android.text.style.ReplacementSpan span:s.getSpans(0,s.length(),android.text.style.ReplacementSpan.class))
+                if(s.getSpanStart(span)==0&&s.getSpanEnd(span)==s.length())return true;return false;}
+        @Override public boolean spacing(View v){ViewGroup.LayoutParams p=v.getLayoutParams();return v instanceof android.widget.Space||
+                p!=null&&(p.height==0||v.isLaidOut()&&v.getHeight()==0);}
+        @Override public boolean passive(View v){return !hasAction(v)&&
+                v.getContentDescription()==null&&v.getImportantForAccessibility()!=View.IMPORTANT_FOR_ACCESSIBILITY_YES;}
     }
+    /** Optional read-only identity/title proof for an icon/span-only channel. The adapter class
+     * name may be minified, but its UI owner, return namespace, instance getters, count and all
+     * live tab references must agree. Missing/changed members never affect other channels. */
+    private static final class HeaderTitles {
+        final ViewAccess.Pager views;final Method adapter,count,title;
+        HeaderTitles(ViewAccess.Pager v,Method a,Method c,Method t){views=v;adapter=a;count=c;title=t;}
+        static HeaderTitles resolve(ClassLoader loader){try{
+            Class<?> base=Class.forName("com.xiaomi.market.common.component.pager.BasePagerTabContainer",false,loader),
+                    page=Class.forName("miuix.viewpager.widget.ViewPager",false,loader),original=Class.forName("androidx.viewpager.widget.OriginalViewPager",false,loader);
+            Method a=original.getMethod("getAdapter");Class<?> owner=a.getReturnType();if(!owner.getName().startsWith("androidx.viewpager.widget.")||
+                    !original.isAssignableFrom(page)||!ViewGroup.class.isAssignableFrom(original)||!ViewGroup.class.isAssignableFrom(base))return null;
+            Method c=owner.getMethod("getCount"),t=owner.getMethod("getPageTitle",int.class);
+            if(c.getReturnType()!=int.class||t.getReturnType()!=CharSequence.class||java.lang.reflect.Modifier.isStatic(a.getModifiers())||
+                    java.lang.reflect.Modifier.isStatic(c.getModifiers())||java.lang.reflect.Modifier.isStatic(t.getModifiers()))return null;
+            return new HeaderTitles(new ViewAccess.Pager(base,View.class,page,original),a,c,t);
+        }catch(ReflectiveOperationException | RuntimeException | LinkageError unavailable){return null;}}
+        void apply(AdaptiveLayout.Home<View> home){try{
+            if(!home.needsModelTitles()||views.count(home.pager)!=home.cells.size())return;
+            Object page=views.nativePager(home.pager);if(page==null)return;Object model=adapter.invoke(page);
+            if(model==null||(int)count.invoke(model)!=home.cells.size())return;
+            List<View> nativeTabs=new ArrayList<>();List<CharSequence> titles=new ArrayList<>();
+            for(int i=0;i<home.cells.size();i++){Object v=views.tab(home.pager,i);AdaptiveLayout.HomeCell<View> c=home.cells.get(i);
+                if(!(v instanceof View)||v!=c.slot&&v!=c.button)return;nativeTabs.add((View)v);}
+            for(int i=0;i<nativeTabs.size();i++)titles.add((CharSequence)title.invoke(model,i));
+            if(adapter.invoke(page)==model&&(int)count.invoke(model)==nativeTabs.size())home.modelTitles(nativeTabs,titles);
+        }catch(ReflectiveOperationException | RuntimeException | LinkageError ignored){/* Visual witnesses remain authoritative. */}}
+    }
+    private AdaptiveLayout.Home<View> header(View scope,List<View> watched){AdaptiveLayout.Home<View> h=AdaptiveLayout.home(adaptiveTree,scope,watched);
+        if(h!=null&&headerTitles!=null)headerTitles.apply(h);return h;}
     private boolean adaptiveEnabled(Widget kind){
         switch(kind){
             case BOTTOM:return flags[ConfigProvider.SHORT_DRAMA]||flags[ConfigProvider.GAMES]||flags[ConfigProvider.MINI_GAMES];
             case INPUT:return flags[ConfigProvider.SEARCH_HISTORY_ONLY];case MINE:return flags[ConfigProvider.MINE_RECOMMEND];
-            case HOME:for(int i=0;i<ConfigProvider.HOME_LABELS.length;i++)if(flags[ConfigProvider.HOME_FIRST+i])return true;
+            case ORCHARD:return flags[ConfigProvider.ORCHARD];
+            case HOME:return homeMask()!=0||launchOpen();
         }
         return false;
     }
+    private int homeMask(){int mask=0;for(int i=0;i<ConfigProvider.HOME_LABELS.length;i++)if(flags[ConfigProvider.HOME_FIRST+i])mask|=1<<i;return mask;}
+    private boolean launchOpen(){return launch!=null&&!launch.done&&launch.open(startTab,android.os.SystemClock.uptimeMillis());}
     private boolean hideDestination(int index){
         return (index==1&&flags[ConfigProvider.SHORT_DRAMA])||(index==2&&flags[ConfigProvider.GAMES])||(index==3&&flags[ConfigProvider.MINI_GAMES]);
     }
-    private final class AdaptiveBinding implements View.OnAttachStateChangeListener,View.OnLayoutChangeListener,Runnable {
+    private final class AdaptiveBinding implements View.OnAttachStateChangeListener,View.OnLayoutChangeListener,Runnable,AdaptiveLayout.HeaderState<View> {
         final View root;final Widget kind;final java.util.Map<View,OriginalView> edits=new java.util.IdentityHashMap<>();
-        View layoutParent;boolean watching,pending;AdaptiveBottom bottom;
+        View layoutParent;boolean watching,pending;AdaptiveBottom bottom;HeaderWatch headerWatch;
         final AdaptiveLayout.Trace trace=new AdaptiveLayout.Trace();int retries;
+        final int activitySlotId;int loggedSlotFlag=-1;java.util.Set<String> slotStages;
+        void slotNote(String stage){if(slotStages==null)slotStages=new java.util.HashSet<>();if(slotStages.add(stage))
+            HookRuntime.log("MarketLite: adaptive home activity slot host="+activitySlotId+" "+stage);}
+        View expectedStart;final Runnable expireStart=this::refresh,clickStart=this::clickStart;
+        boolean launchScene(AdaptiveLayout.Home<View> home){return home!=null&&root.hasWindowFocus()&&root.getWindowVisibility()==View.VISIBLE&&
+                resumedDecors.contains(root.getRootView())&&root.isShown()&&!root.isLayoutRequested()&&!home.row.isLayoutRequested()&&!home.pager.isLayoutRequested();}
+        boolean onScreen(View button){
+            if(button==null||!button.isAttachedToWindow()||!button.isShown()||!button.isEnabled()||!button.isClickable()||!button.hasOnClickListeners()||
+                    button.isPressed()||button.getWidth()<=0||button.getHeight()<=0)return false;
+            for(View v=button;v!=null;v=adaptiveTree.parent(v))if(v.getAlpha()!=1f||v.isPressed())return false;
+            Rect r=new Rect();return button.getLocalVisibleRect(r)&&r.left<=0&&r.top<=0&&r.right>=button.getWidth()&&r.bottom>=button.getHeight();
+        }
+        void prepareStart(AdaptiveLayout.Home<View> home){
+            if(expectedStart!=null||!launchOpen()||!launchScene(home))return;
+            View button=home.launchButton(adaptiveTree,this,startTab,homeMask());
+            if(!onScreen(button)){launch.done=true;schedule();return;} // Never wait for the user to scroll a target into view.
+            expectedStart=button;root.post(clickStart);
+        }
+        void clickStart(){View expected=expectedStart;expectedStart=null;
+            if(expected==null||!launch.claim(startTab,android.os.SystemClock.uptimeMillis()))return;
+            try{ // Queued after layout; re-prove window, identity, role, selection, settings and bounds after any rebind.
+                AdaptiveLayout.Home<View> home=header(root,new ArrayList<>());
+                if(watching&&launchScene(home)&&home.launchButton(adaptiveTree,this,startTab,homeMask())==expected&&onScreen(expected))expected.performClick();
+            }catch(Exception | LinkageError ignored){}finally{schedule();}
+        }
         final Runnable settle=new Runnable(){public void run(){if(watching&&bottom==null){refresh();if(watching&&bottom==null)retry();}}};
         void retry(){if(kind==Widget.BOTTOM&&retries<3){int step=retries++;root.postDelayed(settle,step==0?120:(step==1?500:1400));}}
-        AdaptiveBinding(View root,Widget kind){this.root=root;this.kind=kind;}
+        AdaptiveBinding(View root,Widget kind){this.root=root;this.kind=kind;this.activitySlotId=kind==Widget.ORCHARD?++activitySlotSequence:0;}
         @Override public void onViewAttachedToWindow(View v){adaptiveAttached.add(this);if(kind==Widget.BOTTOM)bottomNote("candidate attached");refresh();}
         @Override public void onViewDetachedFromWindow(View v){adaptiveAttached.remove(this);stop();}
         @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){
-            if(watching&&!pending){pending=true;root.postOnAnimation(this);}
+            schedule();
         }
+        void schedule(){if(watching&&!pending){pending=true;root.postOnAnimation(this);}}
+        @Override public boolean active(View v){return v.isSelected()||v.isActivated();}
+        @Override public boolean occupies(View v){OriginalView s=edits.get(v);return v.getVisibility()!=View.GONE||s!=null&&s.visibilityChanged&&s.visibility!=View.GONE;}
+        @Override public boolean visible(View v){OriginalView state=edits.get(v);return v.isEnabled()&&(v.getVisibility()==View.VISIBLE||
+                v.getVisibility()==View.GONE&&state!=null&&state.visibilityChanged&&state.visibility==View.VISIBLE); }
         @Override public void run(){pending=false;if(watching)refresh();}
         void refresh(){
             try{
-                if(!root.isAttachedToWindow()||!adaptiveEnabled(kind)){stop();return;}
-                if(!watching){watching=true;root.addOnLayoutChangeListener(this);layoutParent=adaptiveTree.parent(root);if(layoutParent!=null)layoutParent.addOnLayoutChangeListener(this);retries=0;retry();}
+                if(!root.isAttachedToWindow()){stop();return;}
+                if(kind==Widget.ORCHARD){int value=flags[ConfigProvider.ORCHARD]?1:0;if(value!=loggedSlotFlag){loggedSlotFlag=value;
+                    HookRuntime.log("MarketLite: adaptive home activity slot host="+activitySlotId+" ORCHARD="+value+" (local presentation)");}}
+                if(!adaptiveEnabled(kind)){stop();return;}
+                if(!watching){watching=true;root.addOnLayoutChangeListener(this);layoutParent=adaptiveTree.parent(root);if(layoutParent!=null)layoutParent.addOnLayoutChangeListener(this);retries=0;retry();
+                    if(kind==Widget.HOME&&launchOpen())root.postDelayed(expireStart,Math.max(1,launch.until-android.os.SystemClock.uptimeMillis()+1));}
                 if(kind==Widget.BOTTOM){
                     AdaptiveLayout.Bar<View> bar=AdaptiveLayout.bottom(adaptiveTree,root,trace);
                     if(bottom!=null&&!bottom.same(bar))releaseBottom();
@@ -265,36 +376,83 @@ final class PresentationFilter {
                     }else if(root.getWidth()>0)bottomNote("fingerprint pending: "+trace.stage);
                     return;
                 }
-                List<View> want=new ArrayList<>();
+                List<View> want=new ArrayList<>(),watched=null,wrap=null;AdaptiveLayout.Home<View> home=null;
                 if(kind==Widget.INPUT&&AdaptiveLayout.searchInput(adaptiveTree,root))want.add(root);
                 else if(kind==Widget.MINE&&AdaptiveLayout.mineFeed(adaptiveTree,root,AdaptiveLayout.FEED))want.add(root);
-                else if(kind==Widget.HOME){
-                    List<AdaptiveLayout.Tab<View>> tabs=AdaptiveLayout.home(adaptiveTree,root);
-                    if(tabs!=null){int keep=0;for(AdaptiveLayout.Tab<View> tab:tabs){
-                        // Never move, index into, auto-click or reflect into an unknown pager. Keep its active destination.
-                        boolean active=tab.slot.isSelected()||tab.button.isSelected()||tab.title.isSelected()||tab.slot.isActivated()||tab.button.isActivated()||tab.title.isActivated();
-                        if(flags[ConfigProvider.HOME_FIRST+tab.index]&&!active)want.add(tab.slot);
-                        else if(tab.slot.getVisibility()==View.VISIBLE&&tab.button.isEnabled())keep++;
-                    }if(keep==0)want.clear();}
+                else if(kind==Widget.HOME||kind==Widget.ORCHARD){
+                    watched=new ArrayList<>();watched.add(root);
+                    if(kind==Widget.ORCHARD){View target=AdaptiveLayout.orchard(adaptiveTree,root,watched,trace);slotNote(trace.stage);if(target!=null)want.add(target);}
+                    else{home=header(root,watched);
+                        if(home!=null){want=home.hidden(this,homeMask());
+                            // GONE reflows the real slots AND zero-height spacers. Preserve every child index,
+                            // click listener, native relative edge/indicator and intrinsic touch-target size.
+                            if(!want.isEmpty()){wrap=new ArrayList<>();int viewport=home.pager.getWidth();
+                                for(View v=home.row;v!=home.pager;v=adaptiveTree.parent(v)){
+                                    if(viewport<=0||v.getMinimumWidth()>viewport){want.clear();wrap.clear();break;}
+                                    OriginalView s=edits.get(v);ViewGroup.LayoutParams p=v.getLayoutParams();
+                                    if(p!=null&&(p.width>viewport||s!=null&&s.resized&&s.originalParams==p&&s.width>viewport&&p.width==s.appliedWidth))wrap.add(v);
+                                }
+                            }
+                        }
+                    }
                 }
                 java.util.Iterator<java.util.Map.Entry<View,OriginalView>> it=edits.entrySet().iterator();
-                while(it.hasNext()){java.util.Map.Entry<View,OriginalView> e=it.next();if(!want.contains(e.getKey())){e.getValue().restore(e.getKey());it.remove();}}
+                while(it.hasNext()){java.util.Map.Entry<View,OriginalView> e=it.next();if(!want.contains(e.getKey())&&(wrap==null||!wrap.contains(e.getKey()))){undo(e.getKey(),e.getValue());it.remove();}}
+                if(wrap!=null)for(View v:wrap){ViewGroup.LayoutParams p=v.getLayoutParams();if(p.width<=0)continue;
+                    // The host may have supplied fresh params or rewritten the width during rebinding.
+                    edits.remove(v);OriginalView s=snapshot(v);s.resized=true;s.appliedWeight=s.weight;s.appliedWidth=ViewGroup.LayoutParams.WRAP_CONTENT;
+                    p.width=s.appliedWidth;v.setLayoutParams(p);}
                 for(View v:want){
                     if(kind==Widget.INPUT){TextView field=(TextView)v;ColorStateList previous=field.getHintTextColors();
                         if(previous!=null&&previous!=HIDDEN_HINT){OriginalView s=snapshot(v);s.previousHintColors=previous;s.searchHintChanged=true;field.setHintTextColor(HIDDEN_HINT);}
-                    }else if(v.getVisibility()==View.VISIBLE){OriginalView s=snapshot(v);s.visibilityChanged=true;s.appliedVisibility=View.GONE;v.setVisibility(View.GONE);}
+                    }else if(v.getVisibility()==View.VISIBLE||kind==Widget.HOME&&v.getVisibility()==View.INVISIBLE&&adaptiveTree.spacing(v)){
+                        OriginalView s=snapshot(v);s.visibilityChanged=true;s.appliedVisibility=View.GONE;v.setVisibility(View.GONE);
+                        if(kind==Widget.ORCHARD)slotNote("applied: activity branch GONE");}
                 }
+                if(watched!=null){if(headerWatch==null)headerWatch=new HeaderWatch(this);headerWatch.reset(watched,home);}
             }catch(Exception | LinkageError ignored){stop();}
         }
+        private void undo(View v,OriginalView edit){boolean owned=kind==Widget.ORCHARD&&edit.visibilityChanged&&v.getVisibility()==edit.appliedVisibility;
+            edit.restore(v);if(owned)slotNote("restored: activity branch visibility");}
         private OriginalView snapshot(View v){OriginalView s=edits.get(v);if(s==null){s=new OriginalView(v);edits.put(v,s);}return s;}
         void releaseBottom(){AdaptiveBottom old=bottom;bottom=null;if(old!=null)old.close();}
         void stop(){
             if(watching){watching=false;root.removeOnLayoutChangeListener(this);if(layoutParent!=null)layoutParent.removeOnLayoutChangeListener(this);layoutParent=null;}
             if(pending){root.removeCallbacks(this);pending=false;}root.removeCallbacks(settle);
-            releaseBottom();
-            for(java.util.Map.Entry<View,OriginalView> e:edits.entrySet())try{e.getValue().restore(e.getKey());}catch(Exception | LinkageError ignored){}
+            root.removeCallbacks(expireStart);root.removeCallbacks(clickStart);if(expectedStart!=null){expectedStart=null;launch.done=true;}
+            releaseBottom();if(headerWatch!=null){headerWatch.close();headerWatch=null;}
+            for(java.util.Map.Entry<View,OriginalView> e:edits.entrySet())try{undo(e.getKey(),e.getValue());}catch(Exception | LinkageError ignored){}
             edits.clear();
         }
+    }
+
+    /** A selected flag, a same-width title, an icon description, or a GONE child's binding can
+     * change without any layout event. Compare ONLY the cached header witnesses on draw; rebuild
+     * the bounded scene once on change. No drawing overrides, full-tree walks or per-frame allocations. */
+    private static final class HeaderWatch implements android.view.ViewTreeObserver.OnPreDrawListener {
+        final AdaptiveBinding owner;final android.view.ViewTreeObserver observer;View[] nodes=new View[0];
+        ViewGroup[] parents;int[] positions,states,ids;String[] titles,descriptions;AdaptiveLayout.Home<View> home;
+        HeaderWatch(AdaptiveBinding b){owner=b;observer=b.root.getViewTreeObserver();observer.addOnPreDrawListener(this);}
+        static int state(View v){return (v instanceof ViewGroup?((ViewGroup)v).getChildCount()<<8:0)|v.getVisibility()|
+                (v.getContentDescription()!=null||v.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_YES?1:0)|
+                (AdaptiveTree.hasAction(v)?2:0)|(v.isSelected()?16:0)|(v.isActivated()?32:0)|(v.isEnabled()?64:0)|(v.isClickable()?128:0);}
+        private static final String LONG_COPY="[long text outside the header label budget]";
+        static String shortCopy(CharSequence s){return s==null?null:s.length()>32?LONG_COPY:s.toString();}
+        static boolean same(String s,CharSequence c){return s==null?c==null:s==LONG_COPY?c!=null&&c.length()>32:c!=null&&s.contentEquals(c);}
+        void reset(List<View> list,AdaptiveLayout.Home<View> header){
+            if(home!=null&&(header==null||home.row!=header.row||home.pager!=header.pager)){home.row.removeOnLayoutChangeListener(owner);home.pager.removeOnLayoutChangeListener(owner);}
+            if(header!=null&&(home==null||home.row!=header.row||home.pager!=header.pager)){header.row.addOnLayoutChangeListener(owner);header.pager.addOnLayoutChangeListener(owner);}
+            home=header;nodes=list.toArray(new View[0]);int n=nodes.length;parents=new ViewGroup[n];positions=new int[n];states=new int[n];ids=new int[n];
+            titles=owner.kind==Widget.HOME?new String[n]:null;descriptions=titles==null?null:new String[n];
+            for(int i=0;i<n;i++){View v=nodes[i];ViewGroup p=v.getParent() instanceof ViewGroup?(ViewGroup)v.getParent():null;
+                parents[i]=p;positions[i]=p==null?-1:p.indexOfChild(v);states[i]=state(v);ids[i]=v.getId();
+                if(titles!=null){if(v instanceof TextView)titles[i]=shortCopy(((TextView)v).getText());descriptions[i]=shortCopy(v.getContentDescription());}}}
+        @Override public boolean onPreDraw(){try{if(!owner.pending&&owner.watching&&owner.root.isShown())for(int i=0;i<nodes.length;i++){
+            View v=nodes[i];ViewGroup p=parents[i];if(v.getParent()!=p||p!=null&&p.getChildAt(positions[i])!=v||state(v)!=states[i]||v.getId()!=ids[i]||
+                    titles!=null&&(v instanceof TextView&&!same(titles[i],((TextView)v).getText())||!same(descriptions[i],v.getContentDescription()))){owner.schedule();return true;}}
+            if(!owner.pending&&home!=null)owner.prepareStart(home);
+            }catch(RuntimeException | LinkageError stale){owner.stop();}return true;}
+        void close(){if(home!=null){home.row.removeOnLayoutChangeListener(owner);home.pager.removeOnLayoutChangeListener(owner);}if(observer.isAlive())observer.removeOnPreDrawListener(this);}
     }
 
     void install(ClassLoader loader){

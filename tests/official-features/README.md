@@ -2,6 +2,14 @@
 
 已核验本地样本：`com.xiaomi.market` 4.131.s.00 / 40008780，APK SHA-256 `47D7725F38A78C985AA4CEBEB2D925C8622627EE494F0A7F4B1BA99E95CFBD74`。这是静态证据；JVM 测试使用替身，不是实机开关测试。当前不凭同名类、近似版本号或静态标签向其他版本扩张。
 
+## 4.131.10 / 40008800 样本核对
+
+从已授权测试机读取的 APK 为 69,139,707 字节，SHA-256 为 `C40D2F8F3B495CDA1AD164B2038D96E6B71E0AC4A06376F0A8036D2A173706DC`。用 `aapt dump badging` 从清单独立读到 `com.xiaomi.market`、`4.131.10`、`40008800`。对两份样本运行 `aapt dump xmltree <apk> res/bzf.xml`：各有 17 个 CheckBoxPreference，仅将 `@0x…` 形式的资源引用编号归一后，完整输出相同（包括 key、节点层次和默认值）。这不验证资源标题的实际文本、运行时可见性、业务回调或写后效果；也不代表 17 项都应交给模块控制。
+
+40008800 未热修复 DEX 中，福利、活动专题、视频专区、软件快应用及软件全球上网五项与下表业务行为一致。福利的 click 分派不要求确认，change 只记统计，正向持久值与离开页面时更新的反向缓存必须一致。短剧分支仅在原生可见条件满足时启用。其余三个 setter 负责持久化；通知顺序仍是先刷新，再为需要的项发布带 key 的事件。仍由宿主选择默认 SharedPreferences 或 MMKV。模块按精确版本和逐项清单接入，运行时还须通过 XML、热修复检查和真实读取。此处是静态契约核验，不代表实机双向读写已通过。
+
+40008800 果园亦已核对：正向 getter/setter 使用同一键，支持且可见时才绑定，无二次确认、不刷新频道。原生页在 onStop 按进入页面以来的净变化投递 OrchardSwitchChangedData；模块没有这个页面生命周期，每次独立提交且读回变化后立即通知，同值不重复通知。两次独立提交不等价于原生页内往返切换后再离页。
+
 ## 显示值与官方模型
 
 `FunctionSettingsFragment.onCreatePreferences` 加载 `R.xml.function_settings`（本样本资源 ID `0x7f170009`，路径 `res/bzf.xml`）。下表各项是 `CheckBoxPreference`，XML 正向默认值均为 `true`。`onPreferenceChange` 委托 `PreferenceHelperKt.onPreferenceKeyChange`；`onPreferenceClick` 委托的 `onPreferenceKeyClick` 不含下列键的确认分支。只重放业务效果，不伪造页面曝光、点击或统计。

@@ -53,8 +53,14 @@ final class NativeFeatureAccess {
 
     // Fragment XML, getter/setter + change/click/pause/stop branches audited together; never
     // assume the contracts of one release from a version prefix or from a class name alone.
-    static boolean measured(String versionName, long code) {
-        return "4.131.s.00".equals(versionName) && code == 40008780L;
+    static EnumSet<Feature> verifiedFeatures(String versionName, long code) {
+        if ("4.131.s.00".equals(versionName) && code == 40008780L)
+            return EnumSet.of(Feature.ORCHARD, Feature.WELFARE, Feature.CAMPAIGN, Feature.VIDEO,
+                    Feature.SOFTWARE_QUICK, Feature.SOFTWARE_GLOBAL);
+        if ("4.131.10".equals(versionName) && code == 40008800L)
+            return EnumSet.of(Feature.ORCHARD, Feature.WELFARE, Feature.CAMPAIGN, Feature.VIDEO,
+                    Feature.SOFTWARE_QUICK, Feature.SOFTWARE_GLOBAL);
+        return EnumSet.noneOf(Feature.class);
     }
 
     private final EnumSet<Feature> schema = EnumSet.noneOf(Feature.class);
@@ -67,7 +73,11 @@ final class NativeFeatureAccess {
         try {
             if (!PKG.equals(app.getPackageName()) || (Build.VERSION.SDK_INT >= 28 && !PKG.equals(Application.getProcessName()))) return;
             PackageInfo info = MarketVersion.installed(app);
-            if (info != null && measured(info.versionName, MarketVersion.code(info))) schema.addAll(schema(app.getResources()));
+            if (info == null) return;
+            EnumSet<Feature> verified = verifiedFeatures(info.versionName, MarketVersion.code(info));
+            if (verified.isEmpty()) return;
+            verified.retainAll(schema(app.getResources()));
+            schema.addAll(verified);
         } catch (Exception | LinkageError ignored) { /* No schema, no access. */ }
     }
 

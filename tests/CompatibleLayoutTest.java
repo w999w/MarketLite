@@ -12,7 +12,8 @@ public final class CompatibleLayoutTest {
 
     private static class View {
         String type, id;
-        boolean interactive, group;
+        boolean interactive, group, actualRecycler;
+        int[] params; int layouts;
         Object transform;
         View parent;
         View[] children;
@@ -33,6 +34,7 @@ public final class CompatibleLayoutTest {
             return v.id == null ? new CompatibleLayout.Name("") : v.id.startsWith(ID) ? new CompatibleLayout.Name(v.id.substring(ID.length())) : null;
         }
         @Override public boolean group(View v) { return v.group; }
+        @Override public boolean recyclerContainer(View v) { return v.actualRecycler; }
         @Override public boolean passive(View v) { return !v.interactive; }
         @Override public boolean displayText(View v) { return v.type.endsWith("TextView") && !v.interactive; }
         @Override public int count(View v) {
@@ -192,8 +194,74 @@ public final class CompatibleLayoutTest {
         check(!other.apply(c, b) && c.transform == marker, "do not steal another switcher's labels");
         labels.restore(); check(c.transform == null && b.transform == null, "detach restores replacement objects");
     }
+    private static void lateBinding() {
+        CompatibleLayout.LateBind retry = new CompatibleLayout.LateBind();
+        View v = rich(); View[] complete = v.children; v.setChildren();
+        CompatibleLayout.Probe<View> empty = CompatibleLayout.probe(TREE, v, true, false);
+        check(empty.incomplete && empty.match == null && retry.arm(empty) > 0, "empty, scoped, enabled template only schedules a recheck");
+        check(retry.arm(empty) < 0 && retry.take() && !retry.take(), "never two outstanding callbacks");
+        v.setChildren(complete[1], complete[0]);
+        CompatibleLayout.Probe<View> half = CompatibleLayout.probe(TREE, v, true, false);
+        check(half.incomplete && half.match == null && retry.arm(half) > 0, "clean partial still visible");
+        v.setChildren(complete); check(retry.take(), "deferred binding callback");
+        CompatibleLayout.Probe<View> full = CompatibleLayout.probe(TREE, v, true, false);
+        check(full.match != null && full.match.effect == SEARCH_AD && !full.incomplete && retry.arm(full) < 0, "template completed after attach");
+        v.setChildren(complete[1], complete[2], group(FRAME, "wrapper"));
+        check(CompatibleLayout.probe(TREE, v, true, false).incomplete && expect(v, null) == null, "empty business-free shell is not yet proof");
+        v.setChildren(complete[1], part(TEXT, "security_warning"));
+        CompatibleLayout.Probe<View> unsafe = CompatibleLayout.probe(TREE, v, true, false);
+        check(!unsafe.incomplete && unsafe.match == null && retry.arm(unsafe) < 0, "unsafe partial never schedules or hides");
+        v.setChildren(complete[1], complete[1]);
+        check(!CompatibleLayout.probe(TREE, v, true, false).incomplete, "duplicate role is ambiguity, not late binding");
+        v.setChildren(); check(!CompatibleLayout.probe(TREE, v, false, true).incomplete, "disabled feature does not retry");
+        v.id = "other:id/native_search_top_ad_view"; check(!CompatibleLayout.probe(TREE, v, true, true).incomplete, "unproved root does not retry");
+        retry.reset(); int total = 0, times = 0, delay;
+        while ((delay = retry.arm(empty)) >= 0) { total += delay; times++; check(retry.take() && times <= 3, "strict finite retry budget"); }
+        check(times == 3 && total < 1000 && !retry.take(), "no listener or indefinitely rescheduled callback");
+        retry.reset(); check(retry.arm(empty) >= 0, "reattach/new settings opens a new finite window");
+        retry.reset(); check(!retry.take(), "detach/settings cancellation invalidates a pending callback");
+    }
+
+    private static final CompatibleLayout.Geometry<View, int[]> GEO = new CompatibleLayout.Geometry<View, int[]>() {
+        public int[] params(View v) { return v.params; }
+        public int read(int[] p, int field) { return p[field]; }
+        public void write(int[] p, int field, int value) { p[field] = value; }
+        public void changed(View v) { v.layouts++; }
+    };
+    private static void rowAndGeometry() {
+        View card = rich(), wrap = group(FRAME, null, card), list = group("miuix.recyclerview.widget.RecyclerView", "search_results", wrap);
+        list.actualRecycler = true;
+        check(expect(card, SEARCH_AD).row == wrap, "sole neutral direct Recycler row identified");
+        check(expect(card, null, false, true) == null, "A/B off does not nominate a row");
+        wrap.setChildren(card, decor("divider")); check(expect(card, SEARCH_AD).row == null, "never collapse siblings, even a divider");
+        wrap.setChildren(card); wrap.interactive = true; check(expect(card, SEARCH_AD).row == null, "interactive wrapper unchanged");
+        wrap.interactive = false; wrap.type = "android.widget.RelativeLayout"; wrap.id = ID + "item_wrapper";
+        check(expect(card, SEARCH_AD).row == wrap, "explicit plain item_wrapper is accepted only for the single Recycler row");
+        wrap.id = ID + "ordinary_row"; check(expect(card, SEARCH_AD).row == null, "business/unknown row unchanged");
+        wrap.id = null; list.actualRecycler = false; check(expect(card, SEARCH_AD).row == null, "a Recycler-like name isn't a Recycler");
+        list.actualRecycler = true; group(FRAME, null, wrap); check(expect(card, SEARCH_AD).row == null, "do not climb more row wrappers");
+        list.setChildren(card); check(expect(card, SEARCH_AD).row == null, "direct card never collapses its Recycler");
+        View guide = hot(); wrap.setChildren(guide); list.setChildren(wrap); check(expect(guide, SUGGESTION).row == null, "geometry is ad-only");
+        wrap.setChildren(card);
+        CompatibleLayout.CollapseLease<View, int[]> root = new CompatibleLayout.CollapseLease<>(GEO), row = new CompatibleLayout.CollapseLease<>(GEO);
+        // width/start/end/padding/etc are not even in the writable interface (last value is a width sentinel).
+        card.params = new int[]{-2, 0, 12, 288}; wrap.params = new int[]{156, 8, 20, 320};
+        root.target(card); row.target(expect(card, SEARCH_AD).row);
+        check(Arrays.equals(card.params, new int[]{0, 0, 0, 288}) && Arrays.equals(wrap.params, new int[]{0, 0, 0, 320}), "B removes actual card height, fixed row height and vertical margins");
+        root.target(card); row.target(wrap); check(card.layouts == 1 && wrap.layouts == 1, "no repeated layout requests");
+        root.restore(); row.restore(); check(Arrays.equals(card.params, new int[]{-2, 0, 12, 288}) && Arrays.equals(wrap.params, new int[]{156, 8, 20, 320}), "A restores wrap_content/fixed height and margins");
+        row.target(wrap); wrap.params[0] = 97; wrap.params[1] = 5; row.target(wrap); check(wrap.params[0] == 97 && wrap.params[1] == 5, "do not re-collapse host edits during reuse");
+        wrap.params[1] = 0; row.restore(); check(Arrays.equals(wrap.params, new int[]{97, 0, 20, 320}), "relinquished field stays host-owned even if it later becomes zero");
+        row.target(wrap); int[] replacement = {48, 6, 2, 200}; wrap.params = replacement; row.target(wrap); row.restore();
+        check(wrap.params == replacement && Arrays.equals(replacement, new int[]{48, 6, 2, 200}), "never modify or replace recycled LayoutParams");
+        row.target(wrap); wrap.setChildren(card, part(TEXT, "history_title")); row.target(expect(card, SEARCH_AD).row);
+        check(Arrays.equals(wrap.params, new int[]{48, 6, 2, 200}), "new sibling revokes only the wrapper collapse");
+        wrap.params = new int[]{0, 0, 0, 7}; int writes = wrap.layouts; row.target(wrap); row.restore();
+        check(wrap.layouts == writes && wrap.params[3] == 7, "host already collapsed: nothing owned, no layout requests");
+    }
+
     public static void main(String[] args) {
-        exactAndDrift(); negatives(); boundsAndSwitches(); restore();
+        exactAndDrift(); negatives(); boundsAndSwitches(); restore(); lateBinding(); rowAndGeometry();
         System.out.println("CompatibleLayout: " + checks + " checks passed");
     }
 }

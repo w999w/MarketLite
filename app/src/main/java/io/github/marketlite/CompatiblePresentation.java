@@ -139,7 +139,7 @@ final class CompatiblePresentation {
         previousFlags = next;
         if (old[ConfigProvider.SEARCH_AD] == next[ConfigProvider.SEARCH_AD]
                 && old[ConfigProvider.SEARCH_HISTORY_ONLY] == next[ConfigProvider.SEARCH_HISTORY_ONLY]) return;
-        for (Binding binding : new ArrayList<>(attached)) binding.reconcile();
+        for (Binding binding : new ArrayList<>(attached)) binding.startEpoch();
     }
 
     private static final class AndroidTree implements CompatibleLayout.Tree<View> {
@@ -182,14 +182,22 @@ final class CompatiblePresentation {
                     && !t.isClickable() && !t.hasOnClickListeners() && !t.isLongClickable()
                     && (plainLabel(m) || m instanceof SearchLabel);
         }
+        private static boolean recyclerClass(Class<?> c) {
+            return "androidx.recyclerview.widget.RecyclerView".equals(c.getName()) || "miuix.recyclerview.widget.RecyclerView".equals(c.getName())
+                    || "android.support.v7.widget.RecyclerView".equals(c.getName());
+        }
+        @Override public boolean recyclerContainer(View v) {
+            Class<?> c = v.getClass();
+            for (int i = 0; c != null && c != ViewGroup.class && i < 16; i++, c = c.getSuperclass()) if (recyclerClass(c)) return true;
+            return false;
+        }
         @Override public int count(View v) {
             if (!(v instanceof ViewGroup) || v instanceof AdapterView<?> || v instanceof ScrollView || v instanceof HorizontalScrollView
                     || v instanceof android.webkit.WebView) return -1;
             // No AndroidX/MIUI compile dependency: even a renamed subclass of a recycler is opaque.
             Class<?> c = v.getClass();
             for (int depth = 0; c != ViewGroup.class; c = c.getSuperclass()) {
-                if (c == null || ++depth > 16 || "androidx.recyclerview.widget.RecyclerView".equals(c.getName())
-                        || "miuix.recyclerview.widget.RecyclerView".equals(c.getName()) || "android.support.v7.widget.RecyclerView".equals(c.getName())) return -1;
+                if (c == null || ++depth > 16 || recyclerClass(c)) return -1;
             }
             return ((ViewGroup) v).getChildCount();
         }
@@ -197,10 +205,12 @@ final class CompatiblePresentation {
         @Override public View parent(View v) { return v.getParent() instanceof View ? (View) v.getParent() : null; }
     }
 
-    private final class Binding implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
+    private final class Binding implements View.OnAttachStateChangeListener, View.OnLayoutChangeListener, Runnable {
         private final ViewGroup root;
         private View layoutParent;
         private boolean watching;
+        private final CompatibleLayout.LateBind late = new CompatibleLayout.LateBind();
+        private CompatibleLayout.CollapseLease<View, ViewGroup.LayoutParams> cardGeometry, rowGeometry;
         private final CompatibleLayout.HideLease visibility = new CompatibleLayout.HideLease(View.VISIBLE, View.GONE);
         private CompatibleLayout.LabelLease<TextView, TransformationMethod> labels;
 
@@ -208,7 +218,7 @@ final class CompatiblePresentation {
         @Override public void onViewAttachedToWindow(View v) {
             if (Looper.myLooper() != Looper.getMainLooper()) return;
             attached.add(this);
-            reconcile();
+            startEpoch();
         }
         @Override public void onViewDetachedFromWindow(View v) {
             if (Looper.myLooper() == Looper.getMainLooper() && attached.remove(this)) release();
@@ -216,26 +226,55 @@ final class CompatiblePresentation {
         @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
             if (watching) reconcile();
         }
-        void reconcile() {
+        void startEpoch() {
+            cancelRetry(); late.reset(); reconcile();
+        }
+        private void cancelRetry() { if (late.take()) root.removeCallbacks(this); }
+        @Override public void run() {
+            if (late.take() && root.isAttachedToWindow() && attached.contains(this)) reconcile();
+        }
+        private void reconcile() {
             try {
                 boolean[] flags = settings.flags;
-                CompatibleLayout.Match<View> m = CompatibleLayout.select(tree, root,
+                CompatibleLayout.Probe<View> probe = CompatibleLayout.probe(tree, root,
                         flags[ConfigProvider.SEARCH_AD], flags[ConfigProvider.SEARCH_HISTORY_ONLY]);
-                if (m == null) { release(); return; }
+                CompatibleLayout.Match<View> m = probe.match;
+                if (m == null) {
+                    clearEffects();
+                    if (!probe.incomplete) cancelRetry();
+                    else {
+                        int delay = late.arm(probe);
+                        if (delay >= 0 && !root.postDelayed(this, delay)) late.take();
+                    }
+                    return;
+                }
+                cancelRetry();
                 if (m.effect == CompatibleLayout.Effect.SEARCH_LABEL) {
+                    clearGeometry();
                     if (visibility.ownsVisibility()) updateVisibility(false);
                     if (!maskLabels((TextView) m.first, (TextView) m.second)) { release(); return; }
                 } else {
                     restoreLabels();
                     updateVisibility(true);
+                    if (m.effect == CompatibleLayout.Effect.SEARCH_AD && visibility.ownsVisibility()) {
+                        if (cardGeometry == null) cardGeometry = new CompatibleLayout.CollapseLease<>(GEOMETRY);
+                        cardGeometry.target(root);
+                        View row = m.row != null && m.row.getVisibility() == View.VISIBLE ? m.row : null;
+                        if (row != null && rowGeometry == null) rowGeometry = new CompatibleLayout.CollapseLease<>(GEOMETRY);
+                        if (rowGeometry != null) rowGeometry.target(row);
+                    } else clearGeometry();
                 }
                 // A GONE component need not lay out. Listen only to this matched component and its
                 // own immediate parent; never enumerate siblings, list contents or a window on scroll/draw.
                 if (!watching) {
                     watching = true;
                     root.addOnLayoutChangeListener(this);
-                    layoutParent = tree.parent(root);
-                    if (layoutParent != null) layoutParent.addOnLayoutChangeListener(this);
+                }
+                View currentParent = tree.parent(root);
+                if (layoutParent != currentParent) { // Some Recycler reparent operations skip a window detach.
+                    if (layoutParent != null) layoutParent.removeOnLayoutChangeListener(this);
+                    layoutParent = currentParent;
+                    if (currentParent != null) currentParent.addOnLayoutChangeListener(this);
                 }
             } catch (Exception | LinkageError e) { release(); }
         }
@@ -248,13 +287,19 @@ final class CompatiblePresentation {
             return labels.apply(a, b);
         }
         private void restoreLabels() { if (labels != null) labels.restore(); }
-        private void release() {
+        private void clearGeometry() {
+            try { if (rowGeometry != null) rowGeometry.restore(); } catch (RuntimeException | LinkageError ignored) {}
+            try { if (cardGeometry != null) cardGeometry.restore(); } catch (RuntimeException | LinkageError ignored) {}
+        }
+        private void release() { cancelRetry(); clearEffects(); }
+        private void clearEffects() {
             if (watching) {
                 watching = false;
-                root.removeOnLayoutChangeListener(this);
-                if (layoutParent != null) layoutParent.removeOnLayoutChangeListener(this);
-                layoutParent = null;
+                View parent = layoutParent; layoutParent = null;
+                try { root.removeOnLayoutChangeListener(this); } catch (RuntimeException | LinkageError ignored) {}
+                try { if (parent != null) parent.removeOnLayoutChangeListener(this); } catch (RuntimeException | LinkageError ignored) {}
             }
+            clearGeometry();
             if (visibility.ownsVisibility()) {
                 try { updateVisibility(false); }
                 catch (Exception | LinkageError ignored) { /* Host view no longer usable. */ }
@@ -262,6 +307,25 @@ final class CompatiblePresentation {
             restoreLabels();
         }
     }
+
+    private static final CompatibleLayout.Geometry<View, ViewGroup.LayoutParams> GEOMETRY =
+            new CompatibleLayout.Geometry<View, ViewGroup.LayoutParams>() {
+                @Override public ViewGroup.LayoutParams params(View v) { return v.getLayoutParams(); }
+                @Override public int read(ViewGroup.LayoutParams p, int field) {
+                    if (field == CompatibleLayout.CollapseLease.HEIGHT) return p.height;
+                    if (!(p instanceof ViewGroup.MarginLayoutParams)) return 0;
+                    ViewGroup.MarginLayoutParams margins = (ViewGroup.MarginLayoutParams) p;
+                    return field == CompatibleLayout.CollapseLease.TOP ? margins.topMargin : margins.bottomMargin;
+                }
+                @Override public void write(ViewGroup.LayoutParams p, int field, int value) {
+                    if (field == CompatibleLayout.CollapseLease.HEIGHT) p.height = value;
+                    else if (p instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) p;
+                        if (field == CompatibleLayout.CollapseLease.TOP) m.topMargin = value; else m.bottomMargin = value;
+                    }
+                }
+                @Override public void changed(View v) { v.requestLayout(); } // Don't replace RecyclerView's LayoutParams/holder.
+            };
 
     private static final CompatibleLayout.Transforms<TextView, TransformationMethod> TRANSFORMS =
             new CompatibleLayout.Transforms<TextView, TransformationMethod>() {

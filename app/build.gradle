@@ -59,8 +59,8 @@ android {
         applicationId 'io.github.w999w.marketlite'
         minSdk 26
         targetSdk 35
-        versionCode 21
-        versionName '1.4.0'
+        versionCode 22
+        versionName '1.4.1'
     }
     // Common app and the single API 102 entry; there is no legacy variant.
     sourceSets.main.java.srcDir 'src/modern/java'

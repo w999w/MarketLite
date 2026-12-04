@@ -94,8 +94,18 @@ public final class NativeFeatureAccessTest {
     }
     public static void main(String[] args) throws Exception {
         NativeFeatureAccess absent = new NativeFeatureAccess(null, null); equal(null, absent.read("orchard")); yes(!absent.write("welfare", false));
-        yes(NativeFeatureAccess.measured("4.131.s.00",40008780L));yes(!NativeFeatureAccess.measured("4.131.s.00",40008800L));
-        yes(!NativeFeatureAccess.measured("4.999.00",40008780L));yes(!NativeFeatureAccess.measured(null,0));
+        equal(java.util.EnumSet.of(NativeFeatureAccess.Feature.ORCHARD, NativeFeatureAccess.Feature.WELFARE,
+                NativeFeatureAccess.Feature.CAMPAIGN, NativeFeatureAccess.Feature.VIDEO,
+                NativeFeatureAccess.Feature.SOFTWARE_QUICK, NativeFeatureAccess.Feature.SOFTWARE_GLOBAL),
+                NativeFeatureAccess.verifiedFeatures("4.131.s.00",40008780L));
+        yes(NativeFeatureAccess.verifiedFeatures("4.131.s.00",40008800L).isEmpty());
+        equal(java.util.EnumSet.of(NativeFeatureAccess.Feature.ORCHARD, NativeFeatureAccess.Feature.WELFARE,
+                NativeFeatureAccess.Feature.CAMPAIGN, NativeFeatureAccess.Feature.VIDEO,
+                NativeFeatureAccess.Feature.SOFTWARE_QUICK, NativeFeatureAccess.Feature.SOFTWARE_GLOBAL),
+                NativeFeatureAccess.verifiedFeatures("4.131.10",40008800L));
+        yes(NativeFeatureAccess.verifiedFeatures("4.131.10",40008780L).isEmpty());
+        yes(NativeFeatureAccess.verifiedFeatures("4.999.00",40008780L).isEmpty());
+        yes(NativeFeatureAccess.verifiedFeatures(null,0).isEmpty());
         for(String key:new String[]{null,"","pref_key_orchard","lottery","mini_service","recent_mini","permissions","auto_install"}) equal(null,NativeFeatureAccess.Feature.forId(key));
         roundTrip("orchard","model:orchard=false","stored:pref_key_orchard=false","post:OrchardEvent");
         roundTrip("welfare","stored:pref_key_need_welfare=false","blocked=true","post:WelfareEvent");

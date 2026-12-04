@@ -49,7 +49,9 @@ public final class MarketLite {
     private static void installCompatible(LiveSettings settings, Application app, ClassLoader loader) {
         CompatiblePresentation filter = new CompatiblePresentation(settings);
         PresentationFilter layout = new PresentationFilter(settings);
-        settings.onChange = () -> { try { filter.refresh(); } finally { layout.refresh(); } };
+        ExtraPresentation extra = new ExtraPresentation(settings);
+        settings.onChange = () -> { try { filter.refresh(); } finally { try { layout.refresh(); } finally { extra.refresh(); } } };
+        try { extra.install(app,loader); } catch (RuntimeException | LinkageError e) { HookRuntime.log("MarketLite: optional detail, shortcuts or footer not matched"); }
         AdaptiveModelRules.install(settings,loader);
         installDownloadRecommendations(settings,loader); // Only an exact, typed recommendation model copy.
         try { layout.installAdaptive(loader); } catch(Exception | LinkageError e) { HookRuntime.log("MarketLite: optional layout not matched"); }
